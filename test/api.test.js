@@ -216,3 +216,30 @@ test('잠근 세션에는 관리자만 올리고 고칠 수 있다', () => {
   assert.equal(V(1, 'editCard', { id: o.id, mine: [o.token], card: { title: 'x', session: n } }).ok, false); assert.equal(S('addCard', { card: { title: '관리자', session: n } }).ok, true);
   S('lockSession', { id: n, locked: false }); assert.equal(add({ title: '다시', session: n }).ok, true);
 });
+
+const img = name => ({ name, data: png, thumb: png }), trashed = m => [...m.files.values()].filter(f => f.trashed).map(f => f.name).sort();
+test('올린 뒤 파일을 빼고 더하며, 뺀 파일은 휴지통으로 간다', () => {
+  const { m, V, S, add, cards } = full({ moderate: true }), c = add({ title: '글', files: [img('a.png'), img('b.png')] }).data, ed = (card, o = {}) => V(1, 'editCard', { id: c.id, mine: [c.token], card: { title: '글', ...card }, ...o });
+  assert.equal(ed({}).data.files.length, 2); assert.deepEqual(trashed(m), []);
+  const r = ed({ had: 2, keep: [1], files: [img('c.png')] }).data; assert.deepEqual(r.files.map(f => f.name), ['b.png', 'c.png']); assert.equal(r.status, 'pending'); assert.deepEqual(trashed(m), ['a.png', '미리보기_a.png.jpg']);
+  assert.equal(ed({ had: 3, keep: [0] }).ok, false); assert.equal(ed({ had: 2, keep: [0, 1], files: [1, 2, 3].map(i => img(i + '.png')) }).ok, false); assert.equal(ed({ had: 2, keep: [], title: '' }).ok, false); assert.equal(ed({ had: 2, keep: [0], files: [img('x.html')] }).ok, false);
+  assert.equal(ed({ had: 2, keep: [] }, { mine: [] }).ok, false); assert.equal(S('board').data.cards[0].files.length, 2); assert.equal(trashed(m).length, 2);
+  assert.equal(ed({ had: 2, keep: [] }).data.files.length, 0); assert.equal(cards({ mine: [c.token] })[0].files.length, 0);
+});
+test('기다리는 글과 댓글을 한 번에 공개한다', () => {
+  const { S, V, add, cards } = full({ moderate: true }), ids = [1, 2, 3].map(i => add({ title: '글' + i }).data.id), o = S('addCard', { card: { title: '관리자' } }).data.id, k = V(1, 'addComment', { id: o, text: '댓글' }).data.comments[0].id;
+  assert.equal(V(1, 'openMany', { cards: ids }).code, 'login'); assert.equal(S('openMany', { cards: [ids[0], ids[2], 'x'], comments: [k] }).data, 3);
+  assert.deepEqual(cards().map(c => c.title), ['글1', '글3', '관리자']); assert.equal(cards()[2].comments.length, 1); assert.equal(S('boards').data[0].pending, 1); assert.equal(S('openMany', {}).data, 0);
+});
+test('보드를 복사하면 설정과 세션만 옮겨진다', () => {
+  const { S, V, add, m, session } = full({ moderate: true, desc: '소개' }); S('addSession', { name: '가' }); const s = S('addSession', { name: '나' }).data.sessions; S('lockSession', { id: s[0].id, locked: true }); add({ title: '글' });
+  assert.equal(V(1, 'copyBoard', { title: 'x' }).code, 'login'); const n = S('copyBoard', { title: '2반' }).data; assert.equal(n.title, '2반'); assert.equal(n.desc, '소개'); assert.equal(n.moderate, true); assert.equal(n.comments, true); assert.equal(n.access, 'post');
+  assert.deepEqual(n.sessions.map(x => x.name), ['가', '나']); assert.ok(!n.sessions[0].locked && n.sessions[0].id !== s[0].id); assert.equal(m.call('board', { session, b: n.id }).data.cards.length, 0); assert.equal(S('copyBoard', { title: ' ' }).ok, false);
+});
+test('첫 화면에 최근 공개 사진을 보이고 보드를 고정한다', () => {
+  const { S, V, add, m, session, b } = full({ moderate: true }), other = m.call('saveBoard', { session, board: { title: '둘째' } }).data, B = () => S('boards').data, C = () => S('covers', { ids: [b.id, other.id] }).data;
+  const c = add({ title: '글', files: [img('a.png')] }).data; assert.deepEqual(C(), {}); assert.equal(V(1, 'covers', { ids: [b.id] }).code, 'login'); assert.equal(V(1, 'pinBoard', { on: true }).code, 'login');
+  S('setStatus', { id: c.id, open: true }); assert.deepEqual(Object.keys(C()), [b.id]); assert.equal(B().find(x => x.id === b.id).cover, true); assert.ok(!JSON.stringify(B()).includes('drivefolder') && !JSON.stringify(S('board')).includes('drivefolder'));
+  S('pinBoard', { on: true }); assert.equal(B()[0].id, b.id); assert.equal(B()[0].pinned, true); S('pinBoard', { on: false }); assert.equal(B().some(x => x.pinned), false); S('deleteCard', { id: c.id }); assert.deepEqual(C(), {});
+});
+test('녹음한 목소리를 올린다', () => { const { add } = full(); for (const [n, t] of [['목소리.m4a', 'audio/mp4'], ['목소리.weba', 'audio/webm']]) assert.equal(add({ files: [{ name: n, data: png }] }).data.files[0].type, t); });

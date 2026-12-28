@@ -13,7 +13,7 @@ var AI_MODEL = 'gemini-3.5-flash-lite', AI_CHARS = 100000;
 var TYPES = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
-  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', weba: 'audio/webm', wav: 'audio/wav',
   pdf: 'application/pdf', txt: 'text/plain', zip: 'application/zip',
   hwp: 'application/x-hwp', hwpx: 'application/hwp+zip',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -129,8 +129,32 @@ var ACTIONS_ = {
       var out = pub_(b);
       out.count = b.count || 0;
       out.pending = b.pending || 0;
+      out.cover = b.cover === undefined ? !!b.count : !!b.cover;
       return out;
-    }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+    }).sort(function (a, b) { return a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : a.at < b.at ? 1 : -1; });
+  } },
+
+  // 첫 화면에 보일 보드마다의 최근 사진. 아직 정해지지 않은 예전 보드는 이때 한 번 찾아 적어 둡니다.
+  covers: { owner: true, run: function (d) {
+    var want = (Array.isArray(d.ids) ? d.ids : []).slice(0, 12), out = {};
+    boards_().forEach(function (b) {
+      if (want.indexOf(b.id) < 0) return;
+      if (b.cover === undefined) { locked_(function () { recount_(b); }); b = board_(b.id, true); }
+      if (b.cover) try { out[b.id] = thumb_(b.cover); } catch (e) {}
+    });
+    return out;
+  } },
+
+  pinBoard: { owner: true, run: function (d) {
+    update_(prop_('SHEET'), board_(d.b, true).id, function (b) { b.pinned = !!d.on; });
+    return !!d.on;
+  } },
+
+  // 글은 빼고 설정과 세션만 새 보드로 옮깁니다. 마감은 풀어 둡니다.
+  copyBoard: { owner: true, run: function (d) {
+    var b = board_(d.b, true), n = ACTIONS_.saveBoard.run({ board: { title: d.title, desc: b.desc, access: b.access, moderate: b.moderate, react: b.react, comments: b.comments } });
+    if (!(b.sessions || []).length) return n;
+    return changeSessions_(n.id, function (list) { b.sessions.forEach(function (s) { list.push({ id: randomId_('n'), name: s.name }); }); });
   } },
 
   saveBoard: { owner: true, run: function (d) {
@@ -248,20 +272,34 @@ var ACTIONS_ = {
     var next = fields_(d.card || {});
     // 예전 화면에서 온 요청에는 세션이 없으므로 원래 값을 지킵니다.
     if (d.card && d.card.session !== undefined) next.session = openSession_(b, sessionOf_(b, d.card.session), owner);
-    if (!next.title && !next.body && !next.link && !c.files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
-    return pubCard_(changeCard_(b, c.id, function (x) {
-      for (var k in next) x[k] = next[k];
-      if (b.moderate && !owner) x.status = 'pending';
-    }), d, owner);
+    // keep: 남길 파일의 차례. 없으면 파일은 건드리지 않습니다.
+    var keep = d.card && Array.isArray(d.card.keep) ? d.card.keep : null, add = keep ? checkFiles_(d.card.files) : [], count = c.files.length;
+    if (keep && d.card.had !== count) fail_('그 사이 파일이 바뀌었습니다. 화면을 새로 고친 뒤 다시 고쳐 주세요.');
+    var stay = c.files.filter(function (f, i) { return !keep || keep.indexOf(i) >= 0; }), gone = c.files.filter(function (f) { return stay.indexOf(f) < 0; });
+    if (stay.length + add.length > LIMIT.files) fail_('파일은 한 조각에 ' + LIMIT.files + '개까지 올릴 수 있습니다.');
+    if (!next.title && !next.body && !next.link && !stay.length && !add.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
+    if (add.length && !owner) slow_(b.id);
+    if (keep) next.files = stay.concat(storeFiles_(b, add));
+    var out;
+    try {
+      out = changeCard_(b, c.id, function (x) {
+        if (keep && JSON.stringify(x.files) !== JSON.stringify(c.files)) fail_('그 사이 파일이 바뀌었습니다. 화면을 새로 고친 뒤 다시 고쳐 주세요.');
+        for (var k in next) x[k] = next[k];
+        if (b.moderate && !owner) x.status = 'pending';
+      });
+    } catch (e) {
+      if (keep) throwAway_(next.files.slice(stay.length));
+      throw e;
+    }
+    throwAway_(gone);
+    return pubCard_(out, d, owner);
   } },
 
   deleteCard: { run: function (d, owner) {
     var b = board_(d.b, owner), c = card_(b, d, owner);
     mayChange_(c, b, d, owner);
     changeCard_(b, c.id, function (x) { x.deleted = true; x.deletedAt = new Date().toISOString(); });
-    c.files.forEach(function (f) {
-      [f.id, f.thumb].forEach(function (id) { if (id) DriveApp.getFileById(id).setTrashed(true); });
-    });
+    throwAway_(c.files);
     return true;
   } },
 
@@ -349,22 +387,36 @@ var ACTIONS_ = {
     }), d, owner);
   } },
 
+  // 확인을 기다리는 글과 댓글을 골라 한 번에 공개합니다.
+  openMany: { owner: true, run: function (d) {
+    var b = board_(d.b, true), cards = Array.isArray(d.cards) ? d.cards : [], notes = Array.isArray(d.comments) ? d.comments : [], n = 0;
+    locked_(function () {
+      var s = sheet_(b.sheet), last = s.getLastRow(), all = last ? s.getRange(1, 2, last, 1).getValues() : [];
+      all.forEach(function (r, i) {
+        var c = JSON.parse(r[0]), hit = false;
+        if (!c.id || !live_(c)) return;
+        if (c.status === 'pending' && cards.indexOf(c.id) >= 0) { c.status = 'open'; hit = true; n++; }
+        (c.comments || []).forEach(function (m) { if (m.status === 'pending' && notes.indexOf(m.id) >= 0) { m.status = 'open'; hit = true; n++; } });
+        if (!hit) return;
+        var row = cardRow_(c);
+        s.getRange(i + 1, 1, 1, row.length).setValues([row]);
+      });
+      if (n) recount_(b);
+    });
+    return n;
+  } },
+
   setStatus: { owner: true, run: function (d) {
     return pubCard_(changeCard_(board_(d.b, true), d.id, function (c) { c.status = d.open ? 'open' : 'pending'; }), d, true);
   } },
 
   thumbs: { run: function (d, owner) {
-    var want = (Array.isArray(d.ids) ? d.ids : []).slice(0, 12), out = {}, cache = CacheService.getScriptCache();
+    var want = (Array.isArray(d.ids) ? d.ids : []).slice(0, 12), out = {};
     rows_(board_(d.b, owner).sheet).forEach(function (c) {
       if (want.indexOf(c.id) < 0 || !canSee_(c, d, owner)) return;
       var f = c.files.filter(function (x) { return x.thumb; })[0];
       if (!f) return;
-      var s = cache.get(f.thumb);
-      if (!s) {
-        s = 'data:image/jpeg;base64,' + Utilities.base64Encode(DriveApp.getFileById(f.thumb).getBlob().getBytes());
-        if (s.length < 95000) cache.put(f.thumb, s, 21600);
-      }
-      out[c.id] = s;
+      out[c.id] = thumb_(f.thumb);
     });
     return out;
   } },
@@ -479,7 +531,7 @@ function slow_(id, max) {
 }
 
 /* 내보낼 때 비밀 값 빼기 */
-function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, react: !!b.react, comments: !!b.comments, sessions: b.sessions || [] }; }
+function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, v: 5, pinned: !!b.pinned, react: !!b.react, comments: !!b.comments, sessions: b.sessions || [] }; }
 function pubCard_(c, d, owner) {
   var me = d.who ? hash_(d.who).slice(0, 12) : '-';
   return {
@@ -554,6 +606,17 @@ function checkFiles_(list) {
     return { name: name, type: type, data: data, thumb: thumb.length < 200000 && /^(image|video)\//.test(type) ? thumb : '' };
   });
 }
+function thumb_(id) {
+  var cache = CacheService.getScriptCache(), s = cache.get(id);
+  if (s) return s;
+  s = 'data:image/jpeg;base64,' + Utilities.base64Encode(DriveApp.getFileById(id).getBlob().getBytes());
+  if (s.length < 95000) cache.put(id, s, 21600);
+  return s;
+}
+// 이미 사라진 파일이 있어도 나머지는 휴지통으로 옮깁니다.
+function throwAway_(files) {
+  files.forEach(function (f) { [f.id, f.thumb].forEach(function (id) { if (id) try { DriveApp.getFileById(id).setTrashed(true); } catch (e) {} }); });
+}
 function storeFiles_(b, files) {
   if (!files.length) return [];
   var folder = DriveApp.getFolderById(b.files), small = DriveApp.getFolderById(b.thumbs);
@@ -613,6 +676,7 @@ function recount_(b) {
   var all = rows_(b.sheet).filter(live_);
   write_(prop_('SHEET'), b.id, function (x) {
     x.count = all.length;
+    x.cover = all.filter(function (c) { return c.status === 'open'; }).reduce(function (id, c) { var f = c.files.filter(function (f) { return f.thumb; })[0]; return f ? f.thumb : id; }, '');
     x.pending = all.reduce(function (n, c) {
       return n + (c.status === 'pending' ? 1 : 0) + (c.comments || []).filter(function (m) { return m.status === 'pending'; }).length;
     }, 0);

@@ -13,7 +13,8 @@ function script(c) {
 function site(c) {
   if (c.scriptUrl && !/^(https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec|\/rpc)$/.test(c.scriptUrl)) throw new Error('scriptUrl 은 https://script.google.com/macros/s/.../exec 형식이어야 합니다');
   const out = { 'config.js': 'var CONFIG = ' + JSON.stringify({ scriptUrl: c.scriptUrl, clientId: c.clientId }) + ';\n' };
-  for (const f of ['index.html', 'style.css', 'app.js', 'qrcode.js', 'icon.svg']) out[f] = read(f);
+  for (const f of ['index.html', 'style.css', 'app.js', 'qrcode.js', 'icon.svg', 'app.webmanifest']) out[f] = read(f);
+  for (const f of ['icon-180.png', 'icon-192.png', 'icon-512.png']) out[f] = fs.readFileSync(at('src', f));
   return out;
 }
 module.exports = { load, script, site };

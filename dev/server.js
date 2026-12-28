@@ -2,7 +2,7 @@
 const http = require('http'), build = require('./build'), mock = require('./mock');
 const BASE = '/';
 const PORT = process.env.PORT || 4599, m = mock(); m.ctx.setup();
-const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json' };
+const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json', webmanifest: 'application/manifest+json', png: 'image/png' };
 const who = [...mock.ADMINS, 'stranger@gmail.com'];
 const fake = `window.google={accounts:{id:{initialize:o=>window.__cb=o.callback,disableAutoSelect(){},renderButton(el){for(const e of ${JSON.stringify(who)}){const b=document.createElement('button');b.className='btn';b.style.cssText='display:block;margin-bottom:8px';b.textContent='연습 로그인: '+e;b.onclick=async()=>__cb({credential:await(await fetch('/dev-token?email='+encodeURIComponent(e))).text()});el.append(b)}}}}}`;
 http.createServer((q, s) => {
