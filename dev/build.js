@@ -1,0 +1,26 @@
+// config.json 을 읽어 웹사이트(site/)와 저장소 코드(script/Code.gs)를 만듭니다.
+const fs = require('fs'), path = require('path'), at = (...p) => path.join(__dirname, '..', ...p), read = f => fs.readFileSync(at('src', f), 'utf8');
+const load = () => {
+  if (!fs.existsSync(at('config.json'))) throw new Error('config.example.json 을 config.json 으로 복사하고 값을 채워 주세요');
+  return JSON.parse(fs.readFileSync(at('config.json'), 'utf8'));
+};
+function script(c) {
+  if (!/^[\w.-]*$/.test(c.clientId)) throw new Error('clientId 형식이 맞지 않습니다');
+  const admins = c.admins.map(a => a.trim().toLowerCase());
+  if (!admins.length || !admins.every(a => /^[\w.+-]+@[\w.-]+$/.test(a))) throw new Error('admins 의 이메일을 확인해 주세요');
+  return read('Code.gs').replace('/*CLIENT_ID*/', c.clientId).replace('/*ADMINS*/', admins.map(a => `'${a}'`).join(', '));
+}
+function site(c) {
+  if (c.scriptUrl && !/^(https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec|\/rpc)$/.test(c.scriptUrl)) throw new Error('scriptUrl 은 https://script.google.com/macros/s/.../exec 형식이어야 합니다');
+  const out = { 'config.js': 'var CONFIG = ' + JSON.stringify({ scriptUrl: c.scriptUrl, clientId: c.clientId }) + ';\n', '.nojekyll': '' };
+  for (const f of ['index.html', 'style.css', 'app.js', 'qrcode.js', 'icon.svg']) out[f] = read(f);
+  return out;
+}
+module.exports = { load, script, site };
+if (require.main === module) {
+  const c = load(), files = site(c);
+  for (const d of ['site', 'script']) fs.mkdirSync(at(d), { recursive: true });
+  for (const f in files) fs.writeFileSync(at('site', f), files[f]);
+  fs.writeFileSync(at('script/Code.gs'), script(c));
+  console.log('site/ 와 script/Code.gs 를 만들었습니다.' + (c.scriptUrl && c.clientId ? '' : ' (config.json 의 scriptUrl, clientId 는 아직 비어 있습니다)'));
+}

@@ -1,0 +1,10 @@
+{
+  "name": "jogakbo",
+  "private": true,
+  "scripts": {
+    "dev": "node dev/server.js",
+    "build": "node dev/build.js",
+    "test": "node --test 'test/*.test.js'",
+    "deploy": "git subtree push --prefix site origin gh-pages"
+  }
+}

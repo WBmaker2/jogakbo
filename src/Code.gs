@@ -1,0 +1,352 @@
+/**
+ * 조각보 저장소 - 웹사이트가 보낸 요청을 받아 내 구글 드라이브에 저장합니다.
+ * 처음 한 번 setup 을 실행하면 드라이브에 폴더가 만들어집니다.
+ *
+ * 주의: 이름이 _ 로 끝나지 않는 함수는 바깥에서 부를 수 있다고 보고 만듭니다.
+ * 공개 함수는 setup, doGet, doPost 세 개뿐이고, setup 은 아무것도 돌려주지 않습니다.
+ */
+var CLIENT_ID = '/*CLIENT_ID*/';
+var ADMINS = [/*ADMINS*/];
+var SESSION_DAYS = 7;
+var LIMIT = { title: 80, body: 4000, name: 20, tags: 8, tag: 20, files: 4, fileBytes: 10 * 1024 * 1024, perMinute: 120 };
+var TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav',
+  pdf: 'application/pdf', txt: 'text/plain', zip: 'application/zip',
+  hwp: 'application/x-hwp', hwpx: 'application/hwp+zip',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+};
+
+function setup() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var p = PropertiesService.getScriptProperties();
+    if (!p.getProperty('SHEET')) {
+      var folder = DriveApp.createFolder('조각보');
+      var ss = SpreadsheetApp.create('조각보 데이터');
+      ss.getSheets()[0].setName('boards');
+      ss.insertSheet('cards');
+      DriveApp.getFileById(ss.getId()).moveTo(folder);
+      p.setProperty('FOLDER', folder.getId());
+      p.setProperty('SHEET', ss.getId());
+    }
+    Logger.log('준비가 끝났습니다. 이제 웹 앱으로 배포해 주세요.');
+  } finally { lock.releaseLock(); }
+}
+
+function doGet() { return ContentService.createTextOutput('조각보 저장소가 켜져 있습니다.'); }
+
+function doPost(e) {
+  var out;
+  try {
+    var q = JSON.parse(e.postData.contents);
+    out = api_(q.action, q.data);
+  } catch (err) { out = { ok: false, error: '요청을 읽지 못했습니다.' }; }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function api_(action, data) {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(ACTIONS_, action)) fail_('알 수 없는 요청입니다.');
+    if (!prop_('SHEET')) fail_('아직 준비 전입니다. 앱스 스크립트에서 setup 을 먼저 실행해 주세요.');
+    data = data || {};
+    var admin = sessionEmail_(data.session);
+    if (ACTIONS_[action].owner && !admin) fail_('관리자 로그인이 필요합니다.', 'login');
+    return { ok: true, data: ACTIONS_[action].run(data, !!admin, admin) };
+  } catch (err) {
+    if (!err.friendly) console.error(err && err.stack || err);
+    return { ok: false, code: err.code, error: err.friendly ? err.message : '저장소에서 문제가 생겼습니다. 잠시 뒤 다시 시도해 주세요.' };
+  }
+}
+
+/* 관리자 로그인: 구글이 서명한 ID 토큰을 확인하고, 우리만 아는 임시 표를 발급합니다. */
+function login_(credential) {
+  var c = verifyToken_(String(credential || '')), email = String(c.email || '').toLowerCase(), domain = email.split('@')[1];
+  if (ADMINS.indexOf(email) < 0) fail_(email + ' 은(는) 관리자로 등록되지 않은 계정입니다. 다른 구글 계정으로 로그인해 주세요.');
+  // 지메일이 아닌 주소는 그 학교나 기관이 구글에서 직접 관리하는 계정일 때만 믿습니다.
+  if (domain !== 'gmail.com' && c.hd !== domain) fail_(email + ' 은(는) 기관이 관리하는 구글 계정인지 확인되지 않아 로그인할 수 없습니다. 지메일 관리자 계정을 사용해 주세요.');
+  var p = PropertiesService.getScriptProperties(), all = p.getProperties(), now = Date.now(), token = randomId_('s') + randomId_('');
+  Object.keys(all).forEach(function (k) { if (/^S_/.test(k) && JSON.parse(all[k]).exp < now) p.deleteProperty(k); });
+  p.setProperty('S_' + hash_(token), JSON.stringify({ email: email, exp: now + SESSION_DAYS * 86400000 }));
+  return { session: token, email: email };
+}
+function sessionEmail_(token) {
+  if (typeof token !== 'string' || !/^s[0-9a-f]{64}$/.test(token)) return '';
+  var s = JSON.parse(prop_('S_' + hash_(token)) || 'null');
+  return s && s.exp > Date.now() && ADMINS.indexOf(s.email) >= 0 ? s.email : '';
+}
+function hash_(s) { return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8)); }
+function hex_(bytes) { return Array.prototype.map.call(bytes, function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join(''); }
+function verifyToken_(jwt) {
+  var bad = '구글 로그인을 확인하지 못했습니다. 다시 로그인해 주세요.', p = jwt.split('.'), head, claims, sig;
+  if (!CLIENT_ID) fail_('구글 로그인 설정이 아직 끝나지 않았습니다.');
+  if (p.length !== 3 || jwt.length > 8000) fail_(bad);
+  try {
+    head = JSON.parse(decode_(p[0]).getDataAsString('UTF-8'));
+    claims = JSON.parse(decode_(p[1]).getDataAsString('UTF-8'));
+    sig = hex_(decode_(p[2]).getBytes());
+  } catch (e) { fail_(bad); }
+  if (head.alg !== 'RS256' || !head.kid) fail_(bad);
+  var key = googleKeys_(false)[head.kid] || googleKeys_(true)[head.kid];
+  if (!key || !rsaOk_(key, p[0] + '.' + p[1], sig)) fail_(bad);
+  var now = Date.now() / 1000;
+  if (claims.aud !== CLIENT_ID || ['accounts.google.com', 'https://accounts.google.com'].indexOf(claims.iss) < 0 ||
+    !(claims.exp > now) || !(claims.iat < now + 300) || claims.email_verified !== true) fail_(bad);
+  return claims;
+}
+function decode_(s) { while (s.length % 4) s += '='; return Utilities.newBlob(Utilities.base64DecodeWebSafe(s)); }
+function googleKeys_(fresh) {
+  var cache = CacheService.getScriptCache(), text = fresh ? null : cache.get('GOOGLE_KEYS'), out = {};
+  if (!text) {
+    text = UrlFetchApp.fetch('https://www.googleapis.com/oauth2/v3/certs').getContentText();
+    cache.put('GOOGLE_KEYS', text, 3600);
+  }
+  JSON.parse(text).keys.forEach(function (k) { if (k.kty === 'RSA') out[k.kid] = { n: hex_(decode_(k.n).getBytes()), e: hex_(decode_(k.e).getBytes()) }; });
+  return out;
+}
+// RS256(RSASSA-PKCS1-v1_5, SHA-256): 서명을 풀어 나온 값 전체가 기대한 값과 똑같아야 합니다.
+function rsaOk_(key, text, sigHex) {
+  var len = key.n.length, n = BigInt('0x' + key.n), e = BigInt('0x' + key.e), base = BigInt('0x' + (sigHex || '0')), out = BigInt(1);
+  if (len < 512 || sigHex.length !== len || base >= n) return false;
+  while (e > BigInt(0)) { if (e % BigInt(2)) out = out * base % n; base = base * base % n; e = e / BigInt(2); }
+  var tail = '003031300d060960864801650304020105000420' + hash_(text);
+  var want = '0001' + new Array(len - tail.length - 4 + 1).join('f') + tail;
+  return out.toString(16) === want.replace(/^0+/, '');
+}
+
+var ACTIONS_ = {
+  login: { run: function (d) { return login_(d.credential); } },
+
+  logout: { owner: true, run: function (d) {
+    PropertiesService.getScriptProperties().deleteProperty('S_' + hash_(d.session));
+    return true;
+  } },
+
+  boards: { owner: true, run: function () {
+    var cards = rows_('cards').filter(live_);
+    return rows_('boards').filter(live_).map(function (b) {
+      var mine = cards.filter(function (c) { return c.board === b.id; });
+      b.count = mine.length;
+      b.pending = mine.filter(function (c) { return c.status === 'pending'; }).length;
+      delete b.folder;
+      return b;
+    }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+  } },
+
+  saveBoard: { owner: true, run: function (d) {
+    var v = d.board || {};
+    var next = {
+      title: text_(v.title, LIMIT.title), desc: text_(v.desc, 300),
+      access: ['private', 'view', 'post'].indexOf(v.access) >= 0 ? v.access : 'private', moderate: !!v.moderate
+    };
+    if (!next.title) fail_('보드 이름을 적어 주세요.');
+    if (v.id) {
+      return pub_(update_('boards', v.id, function (b) { for (var k in next) b[k] = next[k]; }));
+    }
+    next.id = randomId_('b');
+    next.at = new Date().toISOString();
+    next.folder = DriveApp.getFolderById(prop_('FOLDER')).createFolder(next.title).getId();
+    insert_('boards', next);
+    return pub_(next);
+  } },
+
+  deleteBoard: { owner: true, run: function (d) {
+    var b = board_(d.b, true);
+    update_('boards', b.id, function (x) { x.deleted = true; });
+    DriveApp.getFolderById(b.folder).setTrashed(true);
+    return true;
+  } },
+
+  search: { owner: true, run: function (d) {
+    var q = text_(d.q, 100).toLowerCase(), names = {};
+    if (!q) return [];
+    rows_('boards').filter(live_).forEach(function (b) { names[b.id] = b.title; });
+    return rows_('cards').filter(function (c) {
+      return live_(c) && names[c.board] &&
+        [c.title, c.body, c.name, c.link].concat(c.tags.map(function (t) { return '#' + t; })).join('\n').toLowerCase().indexOf(q) >= 0;
+    }).slice(-100).reverse().map(function (c) { c = pubCard_(c, d, true); c.boardTitle = names[c.board]; return c; });
+  } },
+
+  board: { run: function (d, owner) {
+    var b = board_(d.b, owner);
+    return { board: pub_(b), owner: owner, cards: rows_('cards').filter(function (c) {
+      return c.board === b.id && canSee_(c, d, owner);
+    }).map(function (c) { return pubCard_(c, d, owner); }) };
+  } },
+
+  addCard: { run: function (d, owner) {
+    var b = board_(d.b, owner);
+    if (!owner && b.access !== 'post') fail_('이 보드는 보기만 할 수 있습니다.');
+    if (!owner) slow_(b.id);
+    var c = fields_(d.card || {});
+    var files = checkFiles_((d.card || {}).files);
+    if (!c.title && !c.body && !c.link && !files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
+    c.id = randomId_('c');
+    c.board = b.id;
+    c.at = new Date().toISOString();
+    c.token = randomId_('t');
+    c.status = b.moderate && !owner ? 'pending' : 'open';
+    c.byOwner = owner;
+    c.files = storeFiles_(b, files);
+    insert_('cards', c);
+    var out = pubCard_(c, d, owner);
+    out.token = c.token;
+    out.mine = true;
+    return out;
+  } },
+
+  editCard: { run: function (d, owner) {
+    var c = card_(d.id, d, owner), b = board_(c.board, owner);
+    mayChange_(c, b, d, owner);
+    var next = fields_(d.card || {});
+    if (!next.title && !next.body && !next.link && !c.files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
+    return pubCard_(update_('cards', c.id, function (x) {
+      for (var k in next) x[k] = next[k];
+      if (b.moderate && !owner) x.status = 'pending';
+    }), d, owner);
+  } },
+
+  deleteCard: { run: function (d, owner) {
+    var c = card_(d.id, d, owner);
+    mayChange_(c, board_(c.board, owner), d, owner);
+    update_('cards', c.id, function (x) { x.deleted = true; });
+    c.files.forEach(function (f) {
+      [f.id, f.thumb].forEach(function (id) { if (id) DriveApp.getFileById(id).setTrashed(true); });
+    });
+    return true;
+  } },
+
+  setStatus: { owner: true, run: function (d) {
+    return pubCard_(update_('cards', d.id, function (c) { c.status = d.open ? 'open' : 'pending'; }), d, true);
+  } },
+
+  thumbs: { run: function (d, owner) {
+    var want = (Array.isArray(d.ids) ? d.ids : []).slice(0, 12), out = {}, cache = CacheService.getScriptCache(), boards = {};
+    rows_('boards').filter(live_).forEach(function (b) { boards[b.id] = b; });
+    rows_('cards').forEach(function (c) {
+      var b = boards[c.board];
+      if (want.indexOf(c.id) < 0 || !b || (!owner && b.access === 'private') || !canSee_(c, d, owner)) return;
+      var f = c.files.filter(function (x) { return x.thumb; })[0];
+      if (!f) return;
+      var s = cache.get(f.thumb);
+      if (!s) {
+        s = 'data:image/jpeg;base64,' + Utilities.base64Encode(DriveApp.getFileById(f.thumb).getBlob().getBytes());
+        if (s.length < 95000) cache.put(f.thumb, s, 21600);
+      }
+      out[c.id] = s;
+    });
+    return out;
+  } },
+
+  file: { run: function (d, owner) {
+    var c = card_(d.id, d, owner), f = c.files[Number(d.n)];
+    if (!f) fail_('파일을 찾을 수 없습니다.');
+    return { name: f.name, type: f.type, data: Utilities.base64Encode(DriveApp.getFileById(f.id).getBlob().getBytes()) };
+  } }
+};
+
+/* 권한 */
+function live_(x) { return !x.deleted; }
+function isMine_(c, d) {
+  return (Array.isArray(d.mine) ? d.mine : []).indexOf(c.token) >= 0;
+}
+function canSee_(c, d, owner) { return live_(c) && (owner || c.status === 'open' || isMine_(c, d)); }
+function board_(id, owner) {
+  var b = rows_('boards').filter(function (x) { return x.id === id && live_(x); })[0];
+  if (!b || (!owner && b.access === 'private')) fail_('보드를 찾을 수 없거나 공개되지 않은 보드입니다.');
+  return b;
+}
+function card_(id, d, owner) {
+  var c = rows_('cards').filter(function (x) { return x.id === id && canSee_(x, d, owner); })[0];
+  if (!c) fail_('조각을 찾을 수 없습니다. 지워졌을 수 있습니다.');
+  board_(c.board, owner);
+  return c;
+}
+function mayChange_(c, b, d, owner) {
+  if (!owner && (b.access !== 'post' || !isMine_(c, d))) fail_('내가 올린 조각만 바꿀 수 있습니다.');
+}
+function slow_(id) {
+  var cache = CacheService.getScriptCache(), k = 'n' + id + Math.floor(Date.now() / 60000), n = Number(cache.get(k) || 0);
+  if (n >= LIMIT.perMinute) fail_('지금 올리는 사람이 많습니다. 1분 뒤 다시 올려 주세요.');
+  cache.put(k, String(n + 1), 120);
+}
+
+/* 내보낼 때 비밀 값 빼기 */
+function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at }; }
+function pubCard_(c, d, owner) {
+  return {
+    id: c.id, board: c.board, title: c.title, body: c.body, name: c.name, link: c.link, tags: c.tags, date: c.date,
+    at: c.at, status: c.status, byOwner: c.byOwner, mine: isMine_(c, d),
+    files: c.files.map(function (f) { return { name: f.name, type: f.type, size: f.size, thumb: !!f.thumb }; })
+  };
+}
+
+/* 입력 확인 */
+function text_(v, max) { return String(v == null ? '' : v).trim().slice(0, max); }
+function fields_(v) {
+  var link = text_(v.link, 1000), date = text_(v.date, 10), seen = {};
+  if (link && !/^https?:\/\/[^\s]+$/i.test(link)) fail_('링크는 http:// 또는 https:// 로 시작해야 합니다.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) date = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd');
+  return {
+    title: text_(v.title, LIMIT.title), body: text_(v.body, LIMIT.body), name: text_(v.name, LIMIT.name), link: link, date: date,
+    tags: (Array.isArray(v.tags) ? v.tags : []).map(function (t) { return text_(t, LIMIT.tag).replace(/^#+/, '').replace(/[\s,#]+/g, ''); })
+      .filter(function (t) { var k = '_' + t; if (!t || seen[k]) return false; return (seen[k] = true); }).slice(0, LIMIT.tags)
+  };
+}
+function checkFiles_(list) {
+  list = Array.isArray(list) ? list : [];
+  if (list.length > LIMIT.files) fail_('파일은 한 조각에 ' + LIMIT.files + '개까지 올릴 수 있습니다.');
+  return list.map(function (f) {
+    var name = text_(f.name, 120).replace(/[\\\/\u0000-\u001f]/g, '_'), type = TYPES[(name.split('.').pop() || '').toLowerCase()];
+    var data = String(f.data || '');
+    if (!type) fail_('"' + name + '" 은(는) 올릴 수 없는 형식입니다.');
+    if (data.length * 3 / 4 > LIMIT.fileBytes + 3) fail_('"' + name + '" 이(가) 10MB를 넘습니다. 긴 영상은 유튜브 링크로 올려 주세요.');
+    var thumb = String(f.thumb || '');
+    return { name: name, type: type, data: data, thumb: thumb.length < 200000 && /^(image|video)\//.test(type) ? thumb : '' };
+  });
+}
+function storeFiles_(b, files) {
+  if (!files.length) return [];
+  var folder = DriveApp.getFolderById(b.folder);
+  return files.map(function (f) {
+    var bytes = Utilities.base64Decode(f.data);
+    var out = { id: folder.createFile(Utilities.newBlob(bytes, f.type, f.name)).getId(), name: f.name, type: f.type, size: bytes.length };
+    if (f.thumb) out.thumb = folder.createFile(Utilities.newBlob(Utilities.base64Decode(f.thumb), 'image/jpeg', '미리보기_' + f.name + '.jpg')).getId();
+    return out;
+  });
+}
+
+/* 시트: 한 줄에 [id, JSON]. JSON은 { 로 시작하므로 수식으로 바뀌지 않습니다. */
+function sheet_(name) { return SpreadsheetApp.openById(prop_('SHEET')).getSheetByName(name); }
+function rows_(name) {
+  var s = sheet_(name), n = s.getLastRow();
+  return n ? s.getRange(1, 2, n, 1).getValues().map(function (r) { return JSON.parse(r[0]); }) : [];
+}
+function locked_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) fail_('지금 저장이 몰리고 있습니다. 잠시 뒤 다시 시도해 주세요.');
+  try { var out = fn(); SpreadsheetApp.flush(); return out; } finally { lock.releaseLock(); }
+}
+function insert_(name, obj) {
+  locked_(function () { sheet_(name).appendRow([obj.id, JSON.stringify(obj)]); });
+}
+function update_(name, id, change) {
+  return locked_(function () {
+    var s = sheet_(name), all = rows_(name);
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].id === id && live_(all[i])) {
+        change(all[i]);
+        s.getRange(i + 1, 2).setValue(JSON.stringify(all[i]));
+        return all[i];
+      }
+    }
+    fail_('이미 지워졌거나 찾을 수 없습니다.');
+  });
+}
+function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
+function randomId_(prefix) { return prefix + Utilities.getUuid().replace(/-/g, ''); }
+function fail_(msg, code) { var e = new Error(msg); e.friendly = true; e.code = code; throw e; }

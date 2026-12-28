@@ -1,0 +1,6 @@
+config.json
+script/
+.bkit/
+node_modules/
+.DS_Store
+docs/
