@@ -88,7 +88,7 @@ QR 코드는 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generato
 
 ## AI 요약과 PDF
 
-- 첫 화면의 `AI 설정`에 Google API 키를 넣으면 보드에서 `AI 요약`을 쓸 수 있습니다. 모델은 `gemini-3.5-flash-lite`입니다. 키는 앱스 스크립트의 스크립트 속성에만 저장되고 화면이나 이 저장소에는 남지 않습니다.
+- 첫 화면의 `AI 설정`이나 보드의 `AI 요약` 창에 Google API 키를 넣으면 보드에서 `AI 요약`을 쓸 수 있습니다. 모델은 `gemini-3.5-flash-lite`입니다. 키는 앱스 스크립트의 스크립트 속성에만 저장되고 화면이나 이 저장소에는 남지 않습니다. 공용 PC에서는 `키를 저장하지 않기`를 켜면 키를 그 화면의 메모리에만 두고 브라우저에서 구글로 바로 보냅니다.
 - 요약할 때 공개된 글의 제목, 내용, 태그, 세션 이름과 보드 이름을 구글로 보냅니다. 올린 사람 이름, 첨부 파일, 링크는 보내지 않습니다.
 - Gemini API의 이용 조건(나이 제한, 무료 사용 시 자료 활용)을 먼저 확인해 주세요: https://ai.google.dev/gemini-api/terms
 - `PDF로 저장`은 브라우저의 인쇄 기능을 씁니다.

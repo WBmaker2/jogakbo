@@ -16,7 +16,9 @@ function site(c) {
   if (c.scriptUrl && !/^(https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec|\/rpc)$/.test(c.scriptUrl)) throw new Error('scriptUrl 은 https://script.google.com/macros/s/.../exec 형식이어야 합니다');
   const out = { 'config.js': 'var CONFIG = ' + JSON.stringify({ scriptUrl: c.scriptUrl, clientId: c.clientId }) + ';\n' };
   for (const f of ['index.html', 'style.css', 'qrcode.js', 'icon.svg', 'app.webmanifest']) out[f] = read(f);
-  out['app.js'] = read('app.js').replace('/*CLASS*/', () => read('class.js'));
+  // 요약 지시문은 저장소 코드의 것을 그대로 씁니다.
+  const guide = new Function(/var AI_GUIDE_ = [\s\S]*?;\n/.exec(read('Code.gs'))[0] + 'return AI_GUIDE_')();
+  out['app.js'] = read('app.js').replace('/*CLASS*/', () => read('class.js')).replace("'/*AI_GUIDE*/'", () => JSON.stringify(guide));
   // 동료 선생님이 자기 이메일을 넣어 쓰는 저장소 코드. 관리자 주소는 비어 있습니다.
   out['storage.txt'] = read('Code.gs').replace('/*CLIENT_ID*/', c.clientId).replace('/*HOME*/', '');
   for (const f of ['icon-180.png', 'icon-192.png', 'icon-512.png']) out[f] = fs.readFileSync(at('src', f));

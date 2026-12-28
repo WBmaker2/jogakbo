@@ -217,7 +217,7 @@ function googleReady() {
     document.head.append(h('script', { src: 'https://accounts.google.com/gsi/client', onload: ok, onerror: function () { gsi = null; no(new Error('구글 로그인을 불러오지 못했습니다. 광고 차단 기능을 끄고 새로 고쳐 주세요.')); } }));
   }));
 }
-function forget() { seen = {}; photos = {}; if (window.caches) caches.delete('jogakbo').catch(function () {}); store.set('session', null); store.set('email', null); }
+function forget() { dropKey(); seen = {}; photos = {}; if (window.caches) caches.delete('jogakbo').catch(function () {}); store.set('session', null); store.set('email', null); }
 function logout() {
   api('logout').catch(function () {});
   forget();
@@ -1256,20 +1256,78 @@ function videoThumb(f) {
 }
 
 /* AI 요약 */
+// 키를 넣는 칸: "AI 설정"과 "AI 요약" 창이 함께 씁니다.
+// 공용 PC 에서 저장하지 않기로 한 키와 그 키로 만든 요약: 이 화면이 열려 있는 동안 변수에만 두고 어디에도 적지 않습니다.
+var AI_MODEL = 'gemini-3.5-flash-lite', AI_GUIDE = '/*AI_GUIDE*/', tempKey = '', tempLast = {};
+function dropKey() { tempKey = ''; tempLast = {}; }
+addEventListener('pagehide', function () { dropKey(); document.querySelectorAll('.secret').forEach(function (i) { i.value = ''; }); });
+function gemini(key, body, wait) {
+  var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, wait);
+  return fetch('https://generativelanguage.googleapis.com/v1beta/interactions', { method: 'POST', signal: stop.signal, referrerPolicy: 'no-referrer', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(Object.assign({ model: AI_MODEL, store: false }, body)) })
+    .then(function (r) { return r.text().then(function (t) { return { r: r, t: t }; }); })
+    .catch(function () { throw new Error('구글 AI에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.'); })
+    .then(function (x) {
+      var c = x.r.status;
+      if (x.r.ok) return JSON.parse(x.t);
+      throw new Error(c === 401 || c === 403 || /API_KEY_INVALID/.test(x.t) ? '이 키는 쓸 수 없습니다. 빠진 글자가 없는지, Gemini API를 쓸 수 있는 키인지 확인해 주세요.' :
+        c === 429 ? '구글 AI 사용 한도를 넘었습니다. 잠시 뒤 다시 하거나 Google AI Studio에서 한도를 확인해 주세요.' : c === 404 ? '이 키로는 ' + AI_MODEL + ' 모델을 쓸 수 없습니다.' : '구글 AI가 답하지 못했습니다(오류 ' + c + '). 잠시 뒤 다시 눌러 주세요.');
+    }).finally(function () { clearTimeout(timer); });
+}
+// 테스트는 구글에 짧은 인사만 보냅니다. 보드의 글은 보내지 않습니다.
+function tryKey(key) { return gemini(key, { input: '"연결되었습니다"라고만 답해 주세요.', generation_config: { max_output_tokens: 300 } }, 25000); }
+// 저장하지 않은 키로 요약하기: 저장소를 거치지 않고 이 화면에서 바로 구글에 보냅니다. 보내는 내용은 저장소의 요약과 같습니다.
+function tempSummary(b, only) {
+  var text = '', used = 0, cards = state.cards.filter(function (c) { return !c.sending && c.status === 'open' && (c.title || c.body) && (!only || c.session === only); });
+  if (!cards.length) return Promise.reject(new Error('요약할 글이 없습니다. 공개된 글이 있어야 합니다.'));
+  cards.every(function (c) {
+    var one = JSON.stringify({ session: sessionName(c.session), title: c.title, body: c.body, tags: c.tags }) + '\n';
+    if (text.length + one.length > 100000) return false;
+    text += one; used++; return true;
+  });
+  return gemini(tempKey, { system_instruction: AI_GUIDE, input: '보드 이름: ' + state.board.title + (only ? '\n세션: ' + sessionName(only) : '') + '\n\n게시물 (한 줄에 하나씩, JSON):\n' + text, generation_config: { max_output_tokens: 4000 } }, 90000).then(function (r) {
+    var out = (r.steps || []).filter(function (s) { return s.type === 'model_output'; }).map(function (s) { return (s.content || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join(''); }).join('\n').trim();
+    if (!out) throw new Error('구글 AI가 빈 답을 보냈습니다. 다시 시도해 주세요.');
+    var last = { text: out.slice(0, 12000), at: new Date().toISOString(), used: used, total: cards.length, part: only ? sessionName(only) : '' };
+    if (tempKey) tempLast[b] = last;
+    return { ready: true, last: last };
+  });
+}
+function shape(v) { return /^[\w.\-]{20,300}$/.test(v); }
+function keyForm(saved, more) {
+  // 비밀번호 칸으로 만들면 브라우저가 저장하겠느냐고 물으므로, 글자만 가린 보통 칸을 씁니다.
+  var key = h('input', { type: 'text', class: 'secret', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', maxlength: 300, required: true, oninput: function () { good.textContent = err.textContent = ''; } }), err = errorLine(), good = h('p', { class: 'good', role: 'status' }), save = h('button', { class: 'btn main', text: '확인하고 저장하기' });
+  var once = h('input', { type: 'checkbox', checked: !!tempKey, onchange: name });
+  function name() { save.textContent = once.checked ? '저장하지 않고 쓰기' : '확인하고 저장하기'; good.textContent = ''; }
+  name();
+  var test = h('button', { type: 'button', class: 'btn', text: '키 테스트', onclick: function () {
+    var v = key.value.trim(); good.textContent = '';
+    if (!v) { err.textContent = '테스트할 키를 먼저 넣어 주세요.'; key.focus(); return; }
+    if (!shape(v)) { err.textContent = 'API 키 모양이 아닙니다. Google AI Studio에서 키를 복사해 그대로 붙여 넣어 주세요.'; key.focus(); return; }
+    busy(test, err, '테스트하는 중', function () { return tryKey(v).then(function () { if (key.value.trim() === v) good.textContent = '테스트에 성공했습니다. ' + AI_MODEL + ' 모델이 답했습니다. 이제 "' + (once.checked ? '저장하지 않고 쓰기' : '확인하고 저장하기') + '"를 눌러 주세요.'; }); });
+  } });
+  return h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
+    e.preventDefault(); if (save.disabled) return;
+    good.textContent = '';
+    var v = key.value.trim();
+    if (!shape(v)) { err.textContent = 'API 키 모양이 아닙니다. Google AI Studio에서 키를 복사해 그대로 붙여 넣어 주세요.'; key.focus(); return; }
+    if (once.checked) return busy(save, err, '키를 확인하는 중', function () { return tryKey(v).then(function () { dropKey(); tempKey = v; key.value = ''; toast('저장하지 않고 이 화면에서만 씁니다'); return saved(); }); });
+    busy(save, err, '키를 확인하는 중', function () { return api('saveAiKey', { key: v }).then(function (s) { dropKey(); key.value = ''; toast('저장했습니다'); return saved(s); }); });
+  } }, h('div', { class: 'kit' }, h('p', { text: '키가 없다면 Google AI Studio에 로그인해 "API 키 만들기"를 누르고, 만든 키를 복사해 오세요.' }), h('a', { class: 'btn', style: 'justify-self:start', href: 'https://aistudio.google.com/apikey', target: '_blank', rel: 'noopener noreferrer', text: '제미나이 API 키 발급받기' })),
+    h('label', {}, '제미나이 API 키', key),
+    h('label', { class: 'check' }, once, h('span', {}, '키를 저장하지 않기 (공용 PC)', h('br'), h('small', { text: '지금 열어 둔 화면에서만 씁니다. 새로 고치거나 창을 닫거나 로그아웃하면 사라집니다. 이 키로 만든 요약도 저장하지 않습니다.' }))),
+    h('p', { text: '저장하면 키는 이 PC가 아니라 저장소를 설치한 구글 계정의 앱스 스크립트에 보관합니다. 이 화면에 다시 보여 주지 않습니다. 관리자 모두가 이 키로 요약하며 요금도 이 키로 나옵니다.' }),
+    h('p', { text: '무료로 쓰면 보낸 글을 구글이 제품 개선에 쓰고 사람이 읽을 수도 있습니다. 개인정보가 있는 보드라면 결제를 연결한 키를 써 주세요.' }),
+    good, err, h('div', { class: 'acts' }, test, save, more));
+}
 function aiSetup() {
   dialog('#EDCB72', function (box, close) {
-    var now = h('p', { role: 'status', text: '설정을 확인하는 중입니다.' }), key = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', maxlength: 300, required: true }), err = errorLine();
-    var save = h('button', { class: 'btn main', text: '확인하고 저장하기' }), drop = h('button', { type: 'button', class: 'btn warn', text: '키 지우기', hidden: true, onclick: function () {
+    var now = h('p', { role: 'status', text: '설정을 확인하는 중입니다.' }), drop = h('button', { type: 'button', class: 'btn warn', text: '키 지우기', hidden: true, onclick: function () {
+      if (tempKey) { dropKey(); toast('이 화면에서 쓰던 키를 지웠습니다'); return load(); }
       confirmBox('API 키를 지울까요?', '조각보에서만 지워집니다. 이미 만든 요약은 남습니다.', '키 지우기', function () { return api('saveAiKey', { key: '' }).then(function (s) { tell(s); toast('지웠습니다'); }); }); } });
-    function tell(s) { now.textContent = s.ready ? '키가 저장되어 있습니다(끝 네 글자 ' + s.tail + '). ' + s.model + ' 모델로 요약합니다.' : '아직 키가 없습니다. 키를 넣으면 보드에서 AI 요약을 쓸 수 있습니다.'; drop.hidden = !s.ready; }
-    api('ai').then(tell, function (e) { now.textContent = ''; err.textContent = e.message; });
-    box.append(h('h2', { text: 'AI 설정' }), now, h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
-      e.preventDefault();
-      busy(save, err, '키를 확인하는 중', function () { return api('saveAiKey', { key: key.value }).then(function (s) { key.value = ''; tell(s); toast('저장했습니다'); }); });
-    } }, h('label', {}, 'Google API 키', key, h('small', {}, h('a', { href: 'https://aistudio.google.com/apikey', target: '_blank', rel: 'noopener noreferrer', text: 'Google AI Studio에서 키 만들기' }))),
-      h('p', { text: '키는 저장소를 설치한 구글 계정의 앱스 스크립트에 보관하고, 이 화면에 다시 보여 주지 않습니다. 관리자 모두가 이 키로 요약하며 요금도 이 키로 나옵니다.' }),
-      h('p', { text: '무료로 쓰면 보낸 글을 구글이 제품 개선에 쓰고 사람이 읽을 수도 있습니다. 개인정보가 있는 보드라면 결제를 연결한 키를 써 주세요.' }),
-      err, h('div', { class: 'acts' }, save, drop, h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close }))));
+    function load() { return api('ai').then(tell, function (e) { now.className = 'err'; now.textContent = e.message; }); }
+    function tell(s) { now.className = ''; now.textContent = tempKey ? '저장하지 않은 키를 쓰는 중입니다. 새로 고치거나 창을 닫으면 사라집니다.' : s.ready ? '키가 저장되어 있습니다(끝 네 글자 ' + s.tail + '). ' + s.model + ' 모델로 요약합니다.' : '아직 키가 없습니다. 키를 넣으면 보드에서 AI 요약을 쓸 수 있습니다.'; drop.hidden = !s.ready && !tempKey; }
+    load();
+    box.append(h('h2', { text: 'AI 설정' }), now, keyForm(load, [drop, h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close })]));
   });
 }
 function rich(text) {
@@ -1285,17 +1343,27 @@ function rich(text) {
 function summaryNote(s) { return (s.part ? '"' + s.part + '" 세션, ' : '') + '글 ' + s.used + '개를 ' + new Date(s.at).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) + '에 요약했습니다.' + (s.used < s.total ? ' 글이 많아 ' + (s.total - s.used) + '개는 넣지 못했습니다.' : ''); }
 function summary() {
   dialog('#EDCB72', function (box, close) {
-    var b = state.b, list = sessionsOf(), area = h('div', { role: 'status' }, h('p', { text: '요약을 확인하는 중입니다.' })), err = errorLine(), last;
+    var b = state.b, list = sessionsOf(), area = h('div', { role: 'status' }, h('p', { text: '요약을 확인하는 중입니다.' })), err = errorLine(), last, slot = h('div', { hidden: true });
     var pick = h('select', {}, h('option', { value: '', text: '보드 전체' }), list.map(function (s) { return h('option', { value: s.id, text: s.name }); }));
-    var make = h('button', { class: 'btn main', text: '요약하기', onclick: function () { busy(make, err, '요약하는 중', function () { return api('summarize', { b: b, only: pick.value }).then(tell); }); } });
+    var make = h('button', { class: 'btn main', text: '요약하기', onclick: function () { busy(make, err, '요약하는 중', function () { return (tempKey ? tempSummary(b, pick.value) : api('summarize', { b: b, only: pick.value })).then(tell); }); } });
     var copy = h('button', { class: 'btn', text: '복사하기', hidden: true, onclick: function () { navigator.clipboard.writeText(last.text.replace(/^#+ /gm, '')).then(function () { toast('복사했습니다'); }, function () { toast('복사하지 못했습니다. 글을 직접 골라 복사해 주세요.'); }); } });
+    var change = h('button', { class: 'btn', text: 'API 키 바꾸기', hidden: true, onclick: function () { askKey(true); } });
+    // 키가 없거나 바꿀 때는 요약 단추 대신 키 넣는 칸을 보여 줍니다.
+    function askKey(on, ready) {
+      slot.hidden = !on; work.hidden = on; if (on) err.textContent = '';
+      slot.replaceChildren(on ? keyForm(function () { return api('summary', { b: b }).then(tell); }, ready === false ? h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close }) : h('button', { type: 'button', class: 'btn', text: '그대로 두기', onclick: function () { askKey(false); } })) : '');
+      if (on && ready !== false) slot.querySelector('input').focus();
+    }
+    var wipe = h('button', { class: 'btn', text: '쓰던 키 지우기', hidden: true, onclick: function () { dropKey(); toast('이 화면에서 쓰던 키를 지웠습니다'); api('summary', { b: b }).then(tell, function (e) { err.textContent = e.message; }); } });
     function tell(r) {
-      last = r.last; copy.hidden = !last; make.disabled = !r.ready;
+      if (tempKey) r = { ready: true, last: tempLast[b] || r.last };
+      wipe.hidden = !tempKey; last = r.last; copy.hidden = !last; change.hidden = !r.ready; askKey(!r.ready, r.ready);
       area.replaceChildren(last ? h('div', {}, rich(last.text), h('small', { text: summaryNote(last) + ' AI가 쓴 글이라 틀릴 수 있습니다.' })) :
-        h('p', { text: r.ready ? '공개된 글을 모아 요약합니다. 올린 사람 이름, 첨부 파일, 링크는 보내지 않습니다. 본문에 적힌 이름은 함께 보내지니 먼저 살펴봐 주세요.' : '첫 화면의 "AI 설정"에서 API 키를 넣으면 쓸 수 있습니다.' }));
+        h('p', { text: r.ready ? '공개된 글을 모아 요약합니다. 올린 사람 이름, 첨부 파일, 링크는 보내지 않습니다. 본문에 적힌 이름은 함께 보내지니 먼저 살펴봐 주세요.' : '구글 API 키를 넣으면 요약을 쓸 수 있습니다. 저장해 두면 모든 보드에서 다시 넣지 않아도 됩니다.' }));
     }
     api('summary', { b: b }).then(tell, function (e) { area.replaceChildren(); make.disabled = true; err.textContent = e.message; });
-    box.append(h('h2', { text: 'AI 요약' }), area, list.length ? h('label', {}, '요약할 곳', pick) : '', err, h('div', { class: 'acts' }, make, copy, h('button', { class: 'btn', text: '닫기', onclick: close })));
+    var work = h('div', { class: 'sheet', style: 'padding:0' }, list.length ? h('label', {}, '요약할 곳', pick) : '', err, h('div', { class: 'acts' }, make, copy, change, wipe, h('button', { class: 'btn', text: '닫기', onclick: close })));
+    box.append(h('h2', { text: 'AI 요약' }), area, work, slot);
   });
 }
 
@@ -1317,7 +1385,7 @@ function exportPdf() {
     } });
     function reset() { ready = false; make.textContent = 'PDF 준비하기'; note.textContent = ''; clearPaper(); }
     ai.el.hidden = true;
-    api('summary', { b: state.b }).then(function (r) { saved = r.last; ai.el.hidden = !saved; }, function () {});
+    api('summary', { b: state.b }).then(function (r) { saved = tempLast[state.b] || r.last; ai.el.hidden = !saved; }, function () {});
     d.addEventListener('close', function () { stop = true; });
     box.append(h('h2', { text: 'PDF로 저장' }), h('p', { text: '준비가 끝나면 저장 창을 열고, 프린터를 고르는 곳에서 "PDF로 저장"을 골라 주세요.' }), list.length ? h('label', {}, '저장할 곳', pick) : '',
       h('div', {}, photos.el, names.el, wait.el, ai.el), note, err, h('div', { class: 'acts' }, make, h('button', { class: 'btn', text: '닫기', onclick: close })));

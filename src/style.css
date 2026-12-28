@@ -345,6 +345,10 @@ dialog::backdrop{background:rgba(34,48,58,.55)}
 .media{display:grid;gap:8px}
 .media iframe{aspect-ratio:16/9}
 .err{color:#8E2F3C;font-weight:500}
+.secret{-webkit-text-security:disc}
+.secret:placeholder-shown{-webkit-text-security:none}
+.good{color:#2F6B45;font-weight:500}
+.good:empty,.err:empty{display:none}
 .qr{background:#fff;padding:12px;width:min(260px,100%);justify-self:center}
 .qr svg{display:block;width:100%;height:auto}
 .gate{max-width:460px;margin:12vh auto 0}
