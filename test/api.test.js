@@ -257,3 +257,20 @@ test('보드 배경과 조각 색을 고른다', () => {
   const c = add({ title: '글', color: 'rose' }).data; assert.equal(c.color, 'rose'); assert.equal(add({ title: '글', color: 'red;x' }).data.color, '');
   assert.equal(S('editCard', { id: c.id, card: { title: '글2' } }).data.color, 'rose'); assert.equal(S('editCard', { id: c.id, card: { title: '글2', color: '' } }).data.color, '');
 });
+test('링크의 제목과 대표 사진, PDF 첫 쪽을 카드에 보인다', () => {
+  const { S, V, add, m, session, b } = full(), P = 'https://shop.example.com/book?id=1', T = id => S('thumbs', { ids: [id] }).data[id], one = Buffer.from('one').toString('base64');
+  m.web[P] = { body: `<html><head><title>딴 제목</title><meta content='수학 &amp; 놀이 &#39;가&#39;' property="og:title"><meta property="og:image" content="/a.png"></head>` };
+  m.web['https://shop.example.com/a.png'] = { type: 'image/png', body: png };
+  assert.deepEqual(V(1, 'linkInfo', { url: P }).data, { title: "수학 & 놀이 '가'", image: 'data:image/png;base64,' + png });
+  assert.equal(V(1, 'linkInfo', { url: P, titleOnly: true }).data.image, '');
+  m.web['https://x.example.com/f'] = { type: 'application/pdf', body: png }; m.web['https://x.example.com/gone'] = { code: 404, body: '<title>없음</title>' };
+  for (const url of ['https://x.example.com/f', 'https://x.example.com/gone', 'https://down.example.com/', 'file:///etc', 'http://localhost', '']) assert.deepEqual(S('linkInfo', { url }).data, { title: '', image: '' });
+  const c = add({ link: P, preview: { title: '책', pic: one, thumb: 'drivefolder' } }).data; assert.deepEqual(c.preview, { title: '책', pic: true }); assert.ok(T(c.id).endsWith(one));
+  assert.equal(add({ title: '글', preview: { title: '책' } }).data.preview, null);
+  const E = card => S('editCard', { id: c.id, card }).data.preview; assert.deepEqual(E({ link: P, title: '고침' }), { title: '책', pic: true });
+  assert.deepEqual(E({ link: P, preview: { title: '새', pic: png } }), { title: '새', pic: true }); assert.ok(T(c.id).endsWith(png));
+  S('deleteCard', { id: c.id }); assert.equal(S('restoreCard', { id: c.id }).data.card.preview.pic, true); assert.ok(T(c.id).endsWith(png));
+  assert.equal(E({ link: 'https://other.example.com/' }), null);
+  const d = add({ files: [{ name: 'a.pdf', data: png, thumb: one }] }).data; assert.equal(d.files[0].thumb, true); assert.ok(T(d.id).endsWith(one));
+  S('saveBoard', { board: { id: b.id, title: '보기', access: 'view' } }); assert.equal(V(1, 'linkInfo', { url: P }).ok, false);
+});

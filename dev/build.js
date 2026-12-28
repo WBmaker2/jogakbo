@@ -15,13 +15,15 @@ function site(c) {
   const out = { 'config.js': 'var CONFIG = ' + JSON.stringify({ scriptUrl: c.scriptUrl, clientId: c.clientId }) + ';\n' };
   for (const f of ['index.html', 'style.css', 'app.js', 'qrcode.js', 'icon.svg', 'app.webmanifest']) out[f] = read(f);
   for (const f of ['icon-180.png', 'icon-192.png', 'icon-512.png']) out[f] = fs.readFileSync(at('src', f));
+  // PDF 첫 쪽을 그리는 공개 라이브러리(pdf.js)
+  for (const f of fs.readdirSync(at('src/vendor'), { recursive: true })) if (fs.statSync(at('src/vendor', f)).isFile() && !path.basename(f).startsWith('.')) out['vendor/' + f.split(path.sep).join('/')] = fs.readFileSync(at('src/vendor', f));
   return out;
 }
 module.exports = { load, script, site };
 if (require.main === module) {
   const c = load(), files = site(c);
   for (const d of ['site', 'script']) fs.mkdirSync(at(d), { recursive: true });
-  for (const f in files) fs.writeFileSync(at('site', f), files[f]);
+  for (const f in files) { fs.mkdirSync(path.dirname(at('site', f)), { recursive: true }); fs.writeFileSync(at('site', f), files[f]); }
   fs.writeFileSync(at('script/Code.gs'), script(c));
   console.log('site/ 와 script/Code.gs 를 만들었습니다.' + (c.scriptUrl && c.clientId ? '' : ' (config.json 의 scriptUrl, clientId 는 아직 비어 있습니다)'));
 }

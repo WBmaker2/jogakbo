@@ -28,6 +28,7 @@ module.exports = function (config = {}) {
   const sheet = name => { const rows = []; const s = { rows, setName: v => { name = v; return s; }, getName: () => name, getLastRow: () => rows.length,
     appendRow: r => { if (r.some(c => String(c).length > 50000)) throw new Error('cell too long'); rows.push([...r]); },
     getRange: (r, c, h = 1) => ({ setValues: v => { v.forEach((row, i) => { if (row.some(x => String(x).length > 50000)) throw new Error('cell too long'); row.forEach((x, j) => { rows[r - 1 + i][c - 1 + j] = x; }); }); }, getValues: () => rows.slice(r - 1, r - 1 + h).map(x => [x[c - 1]]), setValue: v => { rows[r - 1][c - 1] = v; } }) }; return s; };
+  const web = {};
   const ctx = vm.createContext({ console,
     DriveApp: { createFolder: x => node(x), getFolderById: get, getFileById: get, getRootFolder: () => root },
     SpreadsheetApp: { create: x => { const f = node(x), list = [sheet('시트1')];
@@ -41,6 +42,7 @@ module.exports = function (config = {}) {
       computeDigest: (_, s) => [...crypto.createHash('sha256').update(s).digest()].map(b => b > 127 ? b - 256 : b), /* 구글처럼 음수 바이트 */ formatDate: d => new Date(+d + 9 * 36e5).toISOString().slice(0, 10) },
     UrlFetchApp: { fetch: (url, o) => {
       if (url === 'https://www.googleapis.com/oauth2/v3/certs') return { getContentText: () => JSON.stringify({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'dev' }] }) };
+      if (web[url]) { const w = web[url]; return { getResponseCode: () => w.code || 200, getHeaders: () => ({ 'Content-Type': w.type || 'text/html; charset=utf-8' }), getContentText: () => w.body, getContent: () => [...Buffer.from(w.body, 'base64')], getBlob: () => blob(Buffer.from(w.body, 'base64'), w.type) }; }
       if (!url.startsWith('https://generativelanguage.googleapis.com/v1beta/')) throw new Error('unexpected url');
       ai.calls.push({ url, ...o, body: o.payload && JSON.parse(o.payload) });
       const bad = o.headers['x-goog-api-key'] !== ai.key, code = bad ? 400 : ai.code;
@@ -52,6 +54,6 @@ module.exports = function (config = {}) {
   // 실제 웹사이트처럼 doPost 를 거칩니다.
   const call = (action, data) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ action, data }) } }).text);
   const login = (email = ADMINS[0]) => call('login', { credential: token({ email }) }).data.session;
-  return { ctx, call, login, props, files, sheets, logs, ai };
+  return { ctx, call, login, props, files, sheets, logs, ai, web };
 };
 Object.assign(module.exports, { token, CLIENT, ADMINS });

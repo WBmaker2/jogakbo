@@ -163,6 +163,28 @@ var ACTIONS_ = {
 
   background: { run: function (d, owner) { var b = board_(d.b, owner), id = (b.look || {}).photo; return id ? thumb_(id) : ''; } },
 
+  // 링크를 붙이면 그 페이지의 제목과 대표 사진을 찾아 줍니다.
+  linkInfo: { run: function (d, owner) {
+    var b = board_(d.b, owner), url = text_(d.url, 1000), none = { title: '', image: '' }, o = { muteHttpExceptions: true, followRedirects: true };
+    if (!owner && b.access !== 'post') fail_('이 보드는 보기만 할 수 있습니다.');
+    if (!/^https?:\/\/[^\s\/]+\.[^\s]+$/i.test(url)) return none;
+    if (!owner) slow_('link' + b.id, 40);
+    try {
+      var r = UrlFetchApp.fetch(url, o), type = head_(r, 'content-type');
+      if (r.getResponseCode() >= 400 || !/html/i.test(type)) return none;
+      var html = r.getContentText(), set = /charset\s*=\s*["']?([\w-]+)/i.exec(type) || /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(html.slice(0, 4000));
+      if (set && !/^utf-?8$/i.test(set[1])) try { html = r.getContentText(set[1]); } catch (e) {}
+      html = html.slice(0, 600000);
+      var title = meta_(html, 'og:title') || plain_((/<title[^>]*>([\s\S]{0,500}?)<\/title>/i.exec(html) || [])[1]), pic = meta_(html, 'og:image') || meta_(html, 'twitter:image'), image = '';
+      if (/^\/\//.test(pic)) pic = 'https:' + pic; else if (/^\//.test(pic)) pic = url.match(/^https?:\/\/[^\/?#]+/i)[0] + pic;
+      if (!d.titleOnly && /^https?:\/\/\S+$/i.test(pic)) try {
+        var p = UrlFetchApp.fetch(pic, o), kind = (/^image\/(?:jpeg|png|webp|gif)/i.exec(head_(p, 'content-type')) || [''])[0].toLowerCase(), bytes = p.getContent();
+        if (p.getResponseCode() < 400 && kind && bytes.length < 4000000) image = 'data:' + kind + ';base64,' + Utilities.base64Encode(bytes);
+      } catch (e) {}
+      return { title: title.slice(0, 200), image: image };
+    } catch (e) { return none; }
+  } },
+
   pinBoard: { owner: true, run: function (d) {
     update_(prop_('SHEET'), board_(d.b, true).id, function (b) { b.pinned = !!d.on; });
     return !!d.on;
@@ -280,6 +302,7 @@ var ACTIONS_ = {
     c.status = b.moderate && !owner ? 'pending' : 'open';
     c.byOwner = owner;
     c.files = storeFiles_(b, files);
+    c.preview = preview_(b, d.card.preview, c.link);
     return receipt_(locked_(function () {
       var twin = c.key && sent_(b, c.key);
       if (twin) return twin;
@@ -303,6 +326,8 @@ var ACTIONS_ = {
     if (!next.title && !next.body && !next.link && !stay.length && !add.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
     if (add.length && !owner) slow_(b.id);
     if (keep) next.files = stay.concat(storeFiles_(b, add));
+    // 링크가 그대로면 미리보기도 그대로 둡니다.
+    if (d.card.preview || next.link !== c.link) next.preview = preview_(b, d.card.preview, next.link);
     var out;
     try {
       out = changeCard_(b, c.id, function (x) {
@@ -315,6 +340,7 @@ var ACTIONS_ = {
       throw e;
     }
     throwAway_(gone);
+    if (next.preview !== undefined && c.preview) throwAway_([{ thumb: c.preview.thumb }]);
     return pubCard_(out, d, owner);
   } },
 
@@ -322,7 +348,7 @@ var ACTIONS_ = {
     var b = board_(d.b, owner), c = card_(b, d, owner);
     mayChange_(c, b, d, owner);
     changeCard_(b, c.id, function (x) { x.deleted = true; x.deletedAt = new Date().toISOString(); });
-    throwAway_(c.files);
+    throwAway_(c.files.concat(c.preview ? [{ thumb: c.preview.thumb }] : []));
     return true;
   } },
 
@@ -340,8 +366,9 @@ var ACTIONS_ = {
     if (!c) fail_('되살릴 조각을 찾을 수 없습니다. 이미 되살렸을 수 있습니다.');
     function back(id) { try { DriveApp.getFileById(id).setTrashed(false); return true; } catch (e) { return false; } }
     kept = c.files.filter(function (f) { if (f.thumb && !back(f.thumb)) delete f.thumb; return back(f.id); });
+    var shown = !!(c.preview && c.preview.thumb) && back(c.preview.thumb);
     var out = locked_(function () {
-      var x = write_(b.sheet, c.id, function (x) { x.deleted = false; delete x.deletedAt; x.files = kept; }, cardRow_, true);
+      var x = write_(b.sheet, c.id, function (x) { x.deleted = false; delete x.deletedAt; x.files = kept; if (x.preview && !shown) x.preview.thumb = ''; }, cardRow_, true);
       recount_(b);
       return x;
     });
@@ -437,9 +464,8 @@ var ACTIONS_ = {
     var want = (Array.isArray(d.ids) ? d.ids : []).slice(0, 12), out = {};
     rows_(board_(d.b, owner).sheet).forEach(function (c) {
       if (want.indexOf(c.id) < 0 || !canSee_(c, d, owner)) return;
-      var f = c.files.filter(function (x) { return x.thumb; })[0];
-      if (!f) return;
-      out[c.id] = thumb_(f.thumb);
+      var id = face_(c);
+      if (id) try { out[c.id] = thumb_(id); } catch (e) {}
     });
     return out;
   } },
@@ -554,7 +580,7 @@ function slow_(id, max) {
 }
 
 /* 내보낼 때 비밀 값 빼기 */
-function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, v: 6, pinned: !!b.pinned, look: b.look ? { bg: b.look.bg, photo: b.look.photo ? hash_(b.look.photo).slice(0, 12) : '' } : null, react: !!b.react, comments: !!b.comments, sessions: b.sessions || [] }; }
+function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, v: 7, pinned: !!b.pinned, look: b.look ? { bg: b.look.bg, photo: b.look.photo ? hash_(b.look.photo).slice(0, 12) : '' } : null, react: !!b.react, comments: !!b.comments, sessions: b.sessions || [] }; }
 function pubCard_(c, d, owner) {
   var me = d.who ? hash_(d.who).slice(0, 12) : '-';
   return {
@@ -564,7 +590,8 @@ function pubCard_(c, d, owner) {
     comments: (c.comments || []).filter(function (m) { return owner || m.status === 'open' || m.by === me; }).map(function (m) {
       return { id: m.id, name: m.name, text: m.text, at: m.at, owner: m.owner, status: m.status, mine: m.by === me };
     }),
-    files: c.files.map(function (f) { return { name: f.name, type: f.type, size: f.size, thumb: !!f.thumb }; })
+    files: c.files.map(function (f) { return { name: f.name, type: f.type, size: f.size, thumb: !!f.thumb }; }),
+    preview: c.preview ? { title: c.preview.title, pic: !!c.preview.thumb } : null
   };
 }
 
@@ -629,8 +656,34 @@ function checkFiles_(list) {
     if (!type) fail_('"' + name + '" 은(는) 올릴 수 없는 형식입니다.');
     if (data.length * 3 / 4 > LIMIT.fileBytes + 3) fail_('"' + name + '" 이(가) 10MB를 넘습니다. 긴 영상은 유튜브 링크로 올려 주세요.');
     var thumb = String(f.thumb || '');
-    return { name: name, type: type, data: data, thumb: thumb.length < 200000 && /^(image|video)\//.test(type) ? thumb : '' };
+    return { name: name, type: type, data: data, thumb: thumb.length < 200000 && /^(image|video)\/|pdf$/.test(type) ? thumb : '' };
   });
+}
+// 카드에 보일 그림: 첨부 파일이 먼저이고, 없으면 링크의 대표 사진입니다.
+function face_(c) { return (c.files.filter(function (f) { return f.thumb; })[0] || c.preview || {}).thumb || ''; }
+// 링크의 제목과 대표 사진. 화면에서 줄인 사진을 받아 미리보기 폴더에 둡니다.
+function preview_(b, v, link) {
+  if (!link || !v || typeof v !== 'object') return null;
+  var out = { title: text_(v.title, 200), thumb: '' }, pic = typeof v.pic === 'string' && v.pic.length < 200000 ? v.pic : '';
+  if (pic) try { out.thumb = DriveApp.getFolderById(b.thumbs).createFile(Utilities.newBlob(Utilities.base64Decode(pic), 'image/jpeg', '링크 미리보기.jpg')).getId(); } catch (e) {}
+  return out.title || out.thumb ? out : null;
+}
+function head_(r, name) { var all = r.getHeaders(), k; for (k in all) if (k.toLowerCase() === name) return String(all[k]); return ''; }
+function plain_(s) {
+  var names = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  return String(s || '').replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, function (all, k) {
+    if (k[0] !== '#') return names[k.toLowerCase()] || all;
+    var n = /^#x/i.test(k) ? parseInt(k.slice(2), 16) : Number(k.slice(1));
+    return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '';
+  }).replace(/\s+/g, ' ').trim();
+}
+function meta_(html, name) {
+  var tags = html.match(/<meta\b[^>]*>/gi) || [];
+  for (var i = 0; i < tags.length; i++) {
+    var k = /\b(?:property|name)\s*=\s*["']?([\w:]+)/i.exec(tags[i]), v = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tags[i]);
+    if (k && v && k[1].toLowerCase() === name) return plain_(v[1] || v[2]);
+  }
+  return '';
 }
 function thumb_(id) {
   var cache = CacheService.getScriptCache(), s = cache.get(id);
@@ -702,7 +755,7 @@ function recount_(b) {
   var all = rows_(b.sheet).filter(live_);
   write_(prop_('SHEET'), b.id, function (x) {
     x.count = all.length;
-    x.cover = all.filter(function (c) { return c.status === 'open'; }).reduce(function (id, c) { var f = c.files.filter(function (f) { return f.thumb; })[0]; return f ? f.thumb : id; }, '');
+    x.cover = all.filter(function (c) { return c.status === 'open'; }).reduce(function (id, c) { return face_(c) || id; }, '');
     x.pending = all.reduce(function (n, c) {
       return n + (c.status === 'pending' ? 1 : 0) + (c.comments || []).filter(function (m) { return m.status === 'pending'; }).length;
     }, 0);
