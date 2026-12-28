@@ -5,7 +5,7 @@ var store = {
   get: function (k) { try { return JSON.parse(localStorage.getItem('jogakbo.' + k)); } catch (e) { return memory[k] || null; } },
   set: function (k, v) { memory[k] = v; try { v == null ? localStorage.removeItem('jogakbo.' + k) : localStorage.setItem('jogakbo.' + k, JSON.stringify(v)); } catch (e) {} }
 };
-var state = { b: boardId(), board: null, cards: [], owner: false, view: 'quilt', tag: '', q: '', news: false, known: null, month: null, fresh: '' };
+var state = { b: boardId(), board: null, cards: [], owner: false, view: 'cols', tag: '', q: '', news: false, known: null, month: null, fresh: '' };
 var thumbs = {}, asked = {}, visit = 0, seen = {}; // seen: 이 창을 여는 동안만 기억하는 지난 화면
 
 function h(tag, props) {
@@ -308,12 +308,12 @@ function editBoard(b) {
 function openBoard() {
   var me = visit;
   // 다시 연 보드는 지난번 모습을 먼저 보여 주고 새 내용으로 바꿉니다.
-  if (seen[state.b]) { take(seen[state.b]); board(); return refresh().catch(function (e) { if (me === visit) { delete seen[state.b]; state.board = null; failed(e); } }); }
+  if (seen[state.b]) { take(seen[state.b]); board(); return refresh().then(base).catch(function (e) { if (me === visit) { delete seen[state.b]; state.board = null; failed(e); } }); }
   loading('조각을 펼치는 중입니다.');
-  api('board', { b: state.b }).then(function (d) { if (me === visit) { take(d); board(); } }, function (e) { if (me === visit) failed(e); });
+  api('board', { b: state.b }).then(function (d) { if (me === visit) { take(d); board(); base(); } }, function (e) { if (me === visit) failed(e); });
 }
 function take(d) {
-  if (!state.board) state.view = store.get('view.' + d.board.id) || (d.board.sessions && d.board.sessions.length ? 'cols' : 'quilt');
+  if (!state.board) { var v = store.get('view.' + d.board.id); state.view = v === 'flow' || v === 'cal' ? v : 'cols'; }
   state.board = d.board; state.owner = d.owner; seen[d.board.id] = d;
   state.cards = d.cards.concat(outbox.filter(function (g) { return g.board === d.board.id; })); // 오래된 순서, 올리는 중인 글은 맨 뒤
   state.cards.forEach(function (c, i) { c.n = i; });
@@ -349,12 +349,12 @@ function board() {
           .concat([['글자 크기', textSize], installed() ? null : ['홈 화면에 추가', install]])))),
     wait && state.owner ? h('div', { class: 'notice' }, h('span', { text: '확인을 기다리는 글과 댓글이 ' + wait + '개 있습니다.' }), h('button', { class: 'btn', text: '모아서 확인하기', onclick: review })) : '',
     fresh ? h('div', { class: 'notice news' }, h('span', { text: '새 글이 ' + fresh + '개 있습니다.' }), h('div', { class: 'acts' }, h('button', { class: 'btn', text: state.news ? '모두 보기' : '새 글만 보기', onclick: function () { state.news = !state.news; board(); } }), h('button', { class: 'btn', text: '읽음으로 표시', onclick: readAll }))) : '',
-    h('div', { class: 'tools' }, h('div', { class: 'views', role: 'group', 'aria-label': '보는 방법' }, [['quilt', '조각'], ['cols', '세션'], ['flow', '흐름'], ['cal', '달력']].map(function (v) {
+    h('div', { class: 'tools' }, h('div', { class: 'views', role: 'group', 'aria-label': '보는 방법' }, [['cols', '세션'], ['flow', '흐름'], ['cal', '달력']].map(function (v) {
       return h('button', { text: v[1], 'aria-pressed': String(state.view === v[0]), onclick: function () { state.view = v[0]; store.set('view.' + b.id, v[0]); board(); } }); })),
       h('input', { type: 'search', value: state.q, placeholder: '이 보드에서 찾기', 'aria-label': '이 보드에서 찾기', oninput: function (e) { state.q = e.target.value; draw(area); } })),
     names.length ? h('div', { class: 'tags', role: 'group', 'aria-label': '태그로 고르기' }, names.map(function (t) {
       return h('button', { class: 'tag', text: '#' + t, 'aria-pressed': String(state.tag === t), onclick: function () { state.tag = state.tag === t ? '' : t; board(); } }); })) : '',
-    area, canPost() && !(state.view === 'cols' && sessionsOf().length) ? h('button', { class: 'fab', 'aria-label': '조각 올리기', title: '조각 올리기', onclick: function () { editCard(); } }, icon('plus')) : '');
+    area, canPost() && state.view !== 'cols' ? h('button', { class: 'fab', 'aria-label': '조각 올리기', title: '조각 올리기', onclick: function () { editCard(); } }, icon('plus')) : '');
   draw(area);
   if (state.view === 'cols') putBack(kept);
   // 카드 아래에서 댓글을 쓰던 중이면 이어 쓰게 합니다.
@@ -374,8 +374,7 @@ function draw(area) {
   else if (state.view === 'cal' && state.cards.length) calendar(area, cards);
   else if (!cards.length) area.replaceChildren(state.cards.length ? h('p', { text: '조건에 맞는 조각이 없습니다. 찾는 말이나 태그를 바꿔 보세요.' }) :
     h('div', { class: 'empty' }, h('h2', { text: '첫 조각을 기다립니다' }), h('p', { text: state.owner || state.board.access === 'post' ? '글, 사진, 영상, 링크 무엇이든 붙일 수 있습니다.' : '아직 올라온 조각이 없습니다.' })));
-  else if (state.view === 'flow') flow(area, cards);
-  else mosaic(area, cards.slice().reverse());
+  else flow(area, cards);
   askThumbs(cards);
 }
 function hasThumb(c) { return c.files.some(function (f) { return f.thumb; }) || !!(c.preview && c.preview.pic); }
@@ -441,27 +440,6 @@ function like(c, put, fail) {
   put(Object.assign({}, c, { liked: on, likes: c.likes + (on ? 1 : -1) }));
   ops++; line = line.then(function () { return api('react', { b: b, id: c.id, on: on }); }).then(function (n) { if (ops === 1 && state.b === b) put(n); }, function (e) { if (state.b === b) put(c); (fail || toast)(e.message); }).then(function () { ops--; });
 }
-// 새 글부터 가장 짧은 줄에 차례로 놓습니다.
-function mosaic(area, cards) {
-  var box = h('div', { class: 'wall' }), n = 0;
-  area.replaceChildren(box);
-  function lay() {
-    var k = Math.max(1, Math.floor((box.clientWidth + 12) / (280 * zoom())));
-    if (k === n) return;
-    n = k;
-    var lanes = [], tall = [];
-    for (var i = 0; i < k; i++) { lanes.push(h('div')); tall.push(0); }
-    cards.forEach(function (c) {
-      var at = tall.indexOf(Math.min.apply(null, tall));
-      tall[at] += 90 + Math.min(14, c.body.length / 18 + c.body.split('\n').length) * 22 + (hasPic(c) ? 180 : 0) + strips(c).length * 40 + Math.min(3, (c.comments || []).length) * 26;
-      lanes[at].append(made(c));
-    });
-    box.replaceChildren.apply(box, lanes);
-  }
-  lay();
-  if (area.watch) area.watch.disconnect();
-  area.watch = new ResizeObserver(function () { if (box.isConnected) lay(); }); area.watch.observe(box);
-}
 function row(c, n, where) {
   return h('button', { class: 'row', style: paint(c), onclick: function () { openCard(c, where); } }, h('span', { class: 'body' },
     badges(c), h('strong', { text: titleOf(c) }),
@@ -487,6 +465,19 @@ function calendar(area, cards) {
   area.replaceChildren(h('div', { class: 'calhead' }, h('button', { class: 'btn', text: '이전 달', onclick: move(-1) }), h('h2', { text: y + '년 ' + (mo + 1) + '월' }), h('button', { class: 'btn', text: '다음 달', onclick: move(1) })), grid);
 }
 /* 세션: 천을 폭폭이 걸어 두듯 세로 칸을 가로로 잇습니다. */
+// 보드에는 세션이 늘 하나는 있습니다. 관리자가 세션 없는 보드를 열면 하나를 만들고, 이미 있던 글을 차례대로 옮깁니다.
+var BASE = '기본 세션', based = {};
+function base() {
+  var b = state.b;
+  if (!state.board || !state.owner || ops || based[b] || !state.board.sessions || state.board.sessions.length) return;
+  based[b] = true; ops++;
+  line = line.then(function () { return api('addSession', { b: b, name: BASE }); }).then(function (n) {
+    var to = n.sessions[0].id, loose = state.b === b ? sorted(state.cards).filter(function (c) { return !c.sending; }) : sorted(seen[b].cards);
+    if (state.b === b) { state.board = n; state.cards = state.cards.map(function (c) { return c.sending ? c : Object.assign({}, c, { session: to }); }); board(); }
+    return loose.reduce(function (p, c) { return p.then(function () { return api('moveCard', { b: b, id: c.id, to: to, before: '' }); }); }, Promise.resolve());
+  }).catch(function () {}).then(function () { ops--; if (state.b === b && !ops) return refresh(); }).catch(function () {});
+}
+function firstOpen() { return (sessionsOf().filter(function (s) { return openTo(s.id); })[0] || {}).id || ''; }
 function sessionsOf() { return (state.board && state.board.sessions) || []; }
 function sessionName(id) { return (sessionsOf().filter(function (s) { return s.id === id; })[0] || {}).name || ''; }
 function spots() {
@@ -507,22 +498,14 @@ function putBack(k) {
   else if (p) { p.scrollTop = p.scrollHeight; var s = p.parentNode; if (s.offsetLeft < c.scrollLeft || s.offsetLeft + s.offsetWidth > c.scrollLeft + c.clientWidth) c.scrollLeft = s.offsetLeft - 12; }
 }
 function columns(area, cards) {
-  if (!state.board.sessions) {
-    area.replaceChildren(h('div', { class: 'empty' }, h('h2', { text: '저장소 업데이트가 필요합니다' }), h('p', { text: state.owner ? '앱스 스크립트에 새 저장소 코드를 붙여 넣고 새 버전으로 배포하면 세션을 쓸 수 있습니다.' : '관리자가 준비하는 중입니다. 다른 보기로 볼 수 있습니다.' })));
-    return;
-  }
   var list = sessionsOf(), can = state.owner || state.board.access === 'post', by = { '': [] };
   list.forEach(function (s) { by[s.id] = []; });
   sorted(cards).forEach(function (c) { (by[c.session] || by['']).push(c); });
-  if (!list.length) {
-    area.replaceChildren(h('div', { class: 'empty' }, h('h2', { text: '아직 세션이 없습니다' }), h('p', { text: '모둠, 날짜, 주제처럼 나누고 싶은 이름으로 세션을 만들면 글을 칸마다 따로 쌓을 수 있습니다.' }),
-      state.owner ? h('button', { class: 'btn main', text: '세션 추가', onclick: function () { nameSession(); } }) : null));
-    return;
-  }
   var box = h('div', { class: 'cols', tabindex: '0', role: 'region', 'aria-label': '세션, 좌우로 넘겨 볼 수 있습니다' });
-  if (by[''].length) box.append(column({ id: '', name: '정하지 않음' }, by[''], false));
+  // 세션이 아직 없으면 기본 칸 하나로 보여 줍니다.
+  if (!list.length) box.append(column({ id: '', name: BASE }, by[''], can)); else if (by[''].length) box.append(column({ id: '', name: '정하지 않음' }, by[''], false));
   list.forEach(function (s, i) { box.append(column(s, by[s.id], can && openTo(s.id), i, list.length)); });
-  if (state.owner) box.append(h('button', { class: 'addcol', onclick: function () { nameSession(); } }, icon('plus'), '세션 추가'));
+  if (state.owner && state.board.sessions) box.append(h('button', { class: 'addcol', onclick: function () { nameSession(); } }, icon('plus'), '세션 추가'));
   function slide(n) { return function () { box.scrollBy({ left: n * Math.max(280, box.clientWidth * .8), behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); }; }
   var prev = h('button', { class: 'edge l', 'aria-label': '이전 세션', onclick: slide(-1) }, icon('back')), next = h('button', { class: 'edge r', 'aria-label': '다음 세션', onclick: slide(1) }, icon('next'));
   function ends() { box.style.setProperty('--top', Math.round(box.getBoundingClientRect().top + scrollY) + 'px'); prev.hidden = box.scrollLeft < 4; next.hidden = box.scrollLeft + box.clientWidth > box.scrollWidth - 4; }
@@ -551,7 +534,7 @@ function sessionMenu(btn, s, i, n) {
   function run(action, data, msg) { return function () { toast('바꾸는 중입니다'); api(action, Object.assign({ b: state.b, id: s.id }, data)).then(sessionDone('', msg), function (e) { toast(e.message); }); }; }
   pop(btn, [['이름 바꾸기', function () { nameSession(s); }], i > 0 ? ['왼쪽으로 옮기기', run('moveSession', { right: false }, '옮겼습니다')] : null, i < n - 1 ? ['오른쪽으로 옮기기', run('moveSession', { right: true }, '옮겼습니다')] : null,
     modern() ? [s.locked ? '마감 풀기' : '마감하기', run('lockSession', { locked: !s.locked }, s.locked ? '마감을 풀었습니다' : '마감했습니다. 이제 관리자만 올리고 고칠 수 있습니다.')] : null,
-    ['세션 지우기', function () { confirmBox('"' + s.name + '" 세션을 지울까요?', '세션 칸만 사라집니다. 안에 있던 조각은 지워지지 않고 "정하지 않음" 칸으로 옮겨집니다.', '세션 지우기', function () { return api('deleteSession', { b: state.b, id: s.id }).then(sessionDone('', '지웠습니다')); }); }]]);
+    n < 2 ? null : ['세션 지우기', function () { confirmBox('"' + s.name + '" 세션을 지울까요?', '세션 칸만 사라집니다. 안에 있던 조각은 지워지지 않고 "정하지 않음" 칸으로 옮겨집니다.', '세션 지우기', function () { return api('deleteSession', { b: state.b, id: s.id }).then(sessionDone('', '지웠습니다')); }); }]].filter(Boolean));
 }
 function askThumbs(cards) {
   var groups = {};
@@ -665,6 +648,7 @@ addEventListener('beforeunload', function (e) { if (ops || outbox.some(function 
 
 /* 새 조각은 저장이 끝나기 전에 보드에 먼저 붙입니다. */
 function send(card, items) {
+  if (!card.session) card.session = firstOpen();
   var id = 'tmp' + hex(8), g = { id: id, board: state.b, title: card.title, body: card.body, link: card.link, color: card.color || '', tags: card.tags.filter(Boolean).map(function (t) { return t.replace(/^#+/, ''); }), date: card.date, name: card.name, session: card.session || '', files: [], status: 'open', sending: true, mine: true, byOwner: state.owner, at: new Date().toISOString(), pos: Date.now(), likes: 0, comments: [] };
   // 큰 파일이 화면 비교에 섞이지 않게 따로 숨겨 둡니다.
   Object.defineProperty(g, 'card', { value: card }); Object.defineProperty(g, 'items', { value: items });
@@ -779,7 +763,7 @@ function moveTo(c, to, before) {
 }
 function moveBox(c) {
   dialog('#2F5D8A', function (box, close) {
-    var to = h('select', { onchange: fill }, h('option', { value: '', text: '정하지 않음' }), sessionsOf().map(function (s) { return h('option', { value: s.id, text: s.name }); })), at = h('select');
+    var to = h('select', { onchange: fill }, sessionName(c.session) ? null : h('option', { value: '', text: '정하지 않음' }), sessionsOf().map(function (s) { return h('option', { value: s.id, text: s.name }); })), at = h('select');
     function fill() {
       var rest = pileOf(to.value).filter(function (x) { return x.id !== c.id && !x.sending; });
       at.replaceChildren.apply(at, rest.map(function (x, i) { return h('option', { value: x.id, text: i ? '"' + titleOf(rest[i - 1]).slice(0, 24) + '" 다음' : '맨 위' }); }).concat(h('option', { value: '', text: '맨 아래' })));
@@ -965,7 +949,6 @@ function readAll() { state.cards.forEach(function (c) { state.known[short(c)] = 
 /* 글 창에서 넘길 차례: 화면에 보이는 순서와 같습니다. */
 function sequence() {
   var cards = picked().filter(function (c) { return !c.sending; });
-  if (state.view === 'quilt') return cards.slice().reverse();
   if (state.view !== 'cols') return cards.slice().sort(newest);
   var out = [];
   [''].concat(sessionsOf().map(function (s) { return s.id; })).forEach(function (s) { out = out.concat(pileOf(s).filter(function (c) { return cards.indexOf(c) >= 0; })); });
@@ -1079,8 +1062,8 @@ function editCard(c, where, into, given, again) {
       name = h('input', { value: was ? was.name : store.get('name') || '', maxlength: 20, autocomplete: 'nickname' }), files = h('input', { type: 'file', multiple: true, accept: 'image/*,video/mp4,video/webm,.mov,audio/*,.pdf,.txt,.zip,.hwp,.hwpx,.docx,.pptx,.xlsx', onchange: function () { add([].slice.call(files.files)); files.value = ''; } }), err = errorLine();
     body.value = was ? was.body : '';
     // 첫 화면의 검색 결과에서 열면 그 보드의 세션을 모르므로 세션은 건드리지 않습니다.
-    var pick = list.length ? h('select', { 'aria-label': '세션' }, h('option', { value: '', text: '정하지 않음' }), list.map(function (s) { return h('option', { value: s.id, text: s.name + (s.locked ? ' (마감)' : ''), disabled: !openTo(s.id) }); })) : null;
-    if (pick) { pick.value = c ? (draft && draft.session != null ? draft.session : c.session) : into || (draft && draft.session) || ''; if (!pick.value || !openTo(pick.value)) pick.value = ''; }
+    var pick = list.length ? h('select', { 'aria-label': '세션' }, (c ? sessionName(c.session) : firstOpen()) ? null : h('option', { value: '', text: '정하지 않음' }), list.map(function (s) { return h('option', { value: s.id, text: s.name + (s.locked ? ' (마감)' : ''), disabled: !openTo(s.id) }); })) : null;
+    if (pick) { pick.value = c ? (draft && draft.session != null ? draft.session : c.session) : into || (draft && draft.session) || firstOpen(); if (!pick.value || !openTo(pick.value)) pick.value = c ? c.session : firstOpen(); }
     var save = h('button', { class: 'btn main', text: c ? '저장하기' : '올리기' }), shelf = h('div', { class: 'shelf' });
     var tone = (was && was.color) || '', hue = version() >= 6 ? h('div', { class: 'dots', role: 'radiogroup', 'aria-label': '조각 색' }, TINTS.map(function (t) { return h('label', { class: 'swatch', title: t[1] }, h('input', { type: 'radio', name: 'tint', value: t[0], checked: t[0] === tone, 'aria-label': t[1], onchange: function () { d.style.background = t[2]; } }), h('span', { style: 'background:' + t[2] })); })) : null;
     d.style.background = tint({ color: tone });

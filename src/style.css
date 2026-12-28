@@ -131,8 +131,6 @@ dialog.side::backdrop{background:transparent}
 .more2{display:none;gap:6px;margin-top:6px}
 .quick.on .more2{display:flex}
 .more2 .btn{flex:none;min-height:40px;border-radius:20px}
-.wall{display:flex;gap:12px;align-items:flex-start}
-.wall>div{flex:1 1 0;min-width:0}
 /* 세션 */
 .lane{position:relative;margin:0 -20px}
 .cols{display:flex;gap:12px;align-items:flex-start;overflow-x:auto;overscroll-behavior-x:contain;padding:0 20px 12px;position:relative;scroll-snap-type:x proximity;scroll-padding:0 20px;scrollbar-color:rgba(34,48,58,.45) transparent}
