@@ -31,7 +31,7 @@ function api(action, data) {
     .catch(function () { throw new Error('저장소에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.'); })
     .then(function (r) {
       if (r.ok) return r.data;
-      var e = new Error(r.error); e.code = r.code; throw e;
+      var e = new Error(r.error === '알 수 없는 요청입니다.' ? '저장소 코드가 예전 것입니다. 앱스 스크립트에 새 코드를 붙여 넣고 새 버전으로 배포해 주세요.' : r.error); e.code = r.code; throw e;
     });
 }
 function toast(msg) {
@@ -70,6 +70,7 @@ function confirmBox(title, msg, yes, work) {
 
 /* 이동 */
 function go(b, replace) {
+  clearPaper();
   state.b = b; state.board = null; state.cards = []; state.tag = state.q = ''; state.waiting = false; state.month = null;
   if (!replace) history.pushState(null, '', location.pathname + (b ? '?b=' + b : ''));
   open();
@@ -146,7 +147,7 @@ function home(list) {
   }
   show(h('header', { class: 'top' }, h('div', { class: 'name' }, h('h1', { text: '조각보' }), h('p', { class: 'desc', text: (store.get('email') || '') + ' 계정으로 관리하는 중입니다.' })),
     h('div', { class: 'acts' }, h('button', { class: 'btn main', text: '보드 만들기', onclick: function () { editBoard(); } }),
-      h('button', { class: 'btn', text: '저장 위치', onclick: storage }), h('button', { class: 'btn', text: '로그아웃', onclick: logout }))),
+      h('button', { class: 'btn', text: '저장 위치', onclick: storage }), h('button', { class: 'btn', text: 'AI 설정', onclick: aiSetup }), h('button', { class: 'btn', text: '로그아웃', onclick: logout }))),
     h('div', { class: 'tools' }, search), area);
   boards();
 }
@@ -221,7 +222,7 @@ function board() {
   show(state.owner ? h('button', { class: 'link', text: '모든 보드 보기', onclick: function () { go(''); } }) : '',
     h('header', { class: 'top' }, h('div', { class: 'name' }, h('h1', { text: b.title }), b.desc ? h('p', { class: 'desc', text: b.desc }) : null),
       h('div', { class: 'acts' }, state.owner || b.access === 'post' ? h('button', { class: 'btn main', text: '조각 올리기', onclick: function () { editCard(); } }) : null,
-        state.owner ? [h('button', { class: 'btn', text: '링크 나누기', onclick: share }), h('button', { class: 'btn', text: '보드 설정', onclick: function () { editBoard(state.board); } })] : null)),
+        state.owner ? [h('button', { class: 'btn', text: '링크 나누기', onclick: share }), h('button', { class: 'btn', text: 'AI 요약', onclick: summary }), h('button', { class: 'btn', text: 'PDF로 저장', onclick: exportPdf }), h('button', { class: 'btn', text: '보드 설정', onclick: function () { editBoard(state.board); } })] : null)),
     wait && state.owner ? h('div', { class: 'notice' }, h('span', { text: '확인을 기다리는 조각이 ' + wait + '개 있습니다.' }), h('button', { class: 'btn', text: state.waiting ? '모두 보기' : '모아서 보기', onclick: function () { state.waiting = !state.waiting; board(); } })) : '',
     h('div', { class: 'tools' }, h('div', { class: 'views', role: 'group', 'aria-label': '보는 방법' }, [['quilt', '조각'], ['cols', '세션'], ['flow', '흐름'], ['cal', '달력']].map(function (v) {
       return h('button', { text: v[1], 'aria-pressed': String(state.view === v[0]), onclick: function () { state.view = v[0]; store.set('view.' + b.id, v[0]); board(); } }); })),
@@ -535,6 +536,109 @@ function videoThumb(f) {
     v.onseeked = function () { try { done(shrink(v, v.videoWidth, v.videoHeight, 480, .72)); } catch (e) { done(''); } };
     v.onerror = function () { done(''); };
     v.src = url;
+  });
+}
+
+/* AI 요약 */
+function aiSetup() {
+  dialog('#EDCB72', function (box, close) {
+    var now = h('p', { role: 'status', text: '설정을 확인하는 중입니다.' }), key = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', maxlength: 300, required: true }), err = errorLine();
+    var save = h('button', { class: 'btn main', text: '확인하고 저장하기' }), drop = h('button', { type: 'button', class: 'btn warn', text: '키 지우기', hidden: true, onclick: function () {
+      confirmBox('API 키를 지울까요?', '조각보에서만 지워집니다. 이미 만든 요약은 남습니다.', '키 지우기', function () { return api('saveAiKey', { key: '' }).then(function (s) { tell(s); toast('지웠습니다'); }); }); } });
+    function tell(s) { now.textContent = s.ready ? '키가 저장되어 있습니다(끝 네 글자 ' + s.tail + '). ' + s.model + ' 모델로 요약합니다.' : '아직 키가 없습니다. 키를 넣으면 보드에서 AI 요약을 쓸 수 있습니다.'; drop.hidden = !s.ready; }
+    api('ai').then(tell, function (e) { now.textContent = ''; err.textContent = e.message; });
+    box.append(h('h2', { text: 'AI 설정' }), now, h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
+      e.preventDefault();
+      busy(save, err, '키를 확인하는 중', function () { return api('saveAiKey', { key: key.value }).then(function (s) { key.value = ''; tell(s); toast('저장했습니다'); }); });
+    } }, h('label', {}, 'Google API 키', key, h('small', {}, h('a', { href: 'https://aistudio.google.com/apikey', target: '_blank', rel: 'noopener noreferrer', text: 'Google AI Studio에서 키 만들기' }))),
+      h('p', { text: '키는 저장소를 설치한 구글 계정의 앱스 스크립트에 보관하고, 이 화면에 다시 보여 주지 않습니다. 관리자 모두가 이 키로 요약하며 요금도 이 키로 나옵니다.' }),
+      h('p', { text: '무료로 쓰면 보낸 글을 구글이 제품 개선에 쓰고 사람이 읽을 수도 있습니다. 개인정보가 있는 보드라면 결제를 연결한 키를 써 주세요.' }),
+      err, h('div', { class: 'acts' }, save, drop, h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close }))));
+  });
+}
+function rich(text) {
+  var out = h('div', { class: 'rich' }), ul;
+  text.split('\n').forEach(function (l) {
+    l = l.trim().replace(/\*\*/g, '');
+    if (/^[-*] /.test(l)) { if (!ul) out.append(ul = h('ul')); ul.append(h('li', { text: l.slice(2) })); return; }
+    ul = null;
+    if (l) out.append(/^#+ /.test(l) ? h('h3', { text: l.replace(/^#+ /, '') }) : h('p', { text: l }));
+  });
+  return out;
+}
+function summaryNote(s) { return (s.part ? '"' + s.part + '" 세션, ' : '') + '글 ' + s.used + '개를 ' + new Date(s.at).toLocaleString('ko-KR', { dateStyle: 'medium', timeStyle: 'short' }) + '에 요약했습니다.' + (s.used < s.total ? ' 글이 많아 ' + (s.total - s.used) + '개는 넣지 못했습니다.' : ''); }
+function summary() {
+  dialog('#EDCB72', function (box, close) {
+    var b = state.b, list = sessionsOf(), area = h('div', { role: 'status' }, h('p', { text: '요약을 확인하는 중입니다.' })), err = errorLine(), last;
+    var pick = h('select', {}, h('option', { value: '', text: '보드 전체' }), list.map(function (s) { return h('option', { value: s.id, text: s.name }); }));
+    var make = h('button', { class: 'btn main', text: '요약하기', onclick: function () { busy(make, err, '요약하는 중', function () { return api('summarize', { b: b, only: pick.value }).then(tell); }); } });
+    var copy = h('button', { class: 'btn', text: '복사하기', hidden: true, onclick: function () { navigator.clipboard.writeText(last.text.replace(/^#+ /gm, '')).then(function () { toast('복사했습니다'); }, function () { toast('복사하지 못했습니다. 글을 직접 골라 복사해 주세요.'); }); } });
+    function tell(r) {
+      last = r.last; copy.hidden = !last; make.disabled = !r.ready;
+      area.replaceChildren(last ? h('div', {}, rich(last.text), h('small', { text: summaryNote(last) + ' AI가 쓴 글이라 틀릴 수 있습니다.' })) :
+        h('p', { text: r.ready ? '공개된 글을 모아 요약합니다. 올린 사람 이름, 첨부 파일, 링크는 보내지 않습니다. 본문에 적힌 이름은 함께 보내지니 먼저 살펴봐 주세요.' : '첫 화면의 "AI 설정"에서 API 키를 넣으면 쓸 수 있습니다.' }));
+    }
+    api('summary', { b: b }).then(tell, function (e) { area.replaceChildren(); make.disabled = true; err.textContent = e.message; });
+    box.append(h('h2', { text: 'AI 요약' }), area, list.length ? h('label', {}, '요약할 곳', pick) : '', err, h('div', { class: 'acts' }, make, copy, h('button', { class: 'btn', text: '닫기', onclick: close })));
+  });
+}
+
+/* PDF로 저장: 종이에 맞춘 화면을 만들어 브라우저의 인쇄 기능으로 저장합니다. */
+var paperUrls = [];
+function clearPaper() { paperUrls.forEach(function (u) { URL.revokeObjectURL(u); }); paperUrls = []; document.querySelectorAll('.paper').forEach(function (p) { p.remove(); }); }
+function exportPdf() {
+  dialog('#A9CFCB', function (box, close, d) {
+    var err = errorLine(), stop = false, ready = false, list = sessionsOf(), saved = null;
+    function check(text, on) { var i = h('input', { type: 'checkbox', checked: on, onchange: reset }); return { i: i, el: h('label', { class: 'check' }, i, h('span', { text: text })) }; }
+    var photos = check('사진 넣기', true), names = check('올린 사람 이름 넣기', true), wait = check('확인을 기다리는 조각도 넣기', false), ai = check('AI 요약 넣기', false);
+    var pick = h('select', { onchange: reset }, h('option', { value: '', text: '보드 전체' }), list.map(function (s) { return h('option', { value: s.id, text: s.name }); }));
+    var note = h('p', { role: 'status', text: '' }), make = h('button', { class: 'btn main', text: 'PDF 준비하기', onclick: function () {
+      if (ready) return window.print();
+      var opts = [photos, names, wait, ai].map(function (x) { return x.i; }).concat(pick);
+      opts.forEach(function (x) { x.disabled = true; });
+      busy(make, err, '준비하는 중', function () { return paper({ photos: photos.i.checked, names: names.i.checked, wait: wait.i.checked, ai: ai.i.checked && saved, only: pick.value }, function (t) { note.textContent = t; }, function () { return stop; }); })
+        .then(function () { opts.forEach(function (x) { x.disabled = false; }); if (stop) return clearPaper(); if (document.querySelector('.paper')) { ready = true; make.textContent = '저장 창 열기'; } });
+    } });
+    function reset() { ready = false; make.textContent = 'PDF 준비하기'; note.textContent = ''; clearPaper(); }
+    ai.el.hidden = true;
+    api('summary', { b: state.b }).then(function (r) { saved = r.last; ai.el.hidden = !saved; }, function () {});
+    d.addEventListener('close', function () { stop = true; });
+    box.append(h('h2', { text: 'PDF로 저장' }), h('p', { text: '준비가 끝나면 저장 창을 열고, 프린터를 고르는 곳에서 "PDF로 저장"을 골라 주세요.' }), list.length ? h('label', {}, '저장할 곳', pick) : '',
+      h('div', {}, photos.el, names.el, wait.el, ai.el), note, err, h('div', { class: 'acts' }, make, h('button', { class: 'btn', text: '닫기', onclick: close })));
+  });
+}
+function paper(o, tell, stopped) {
+  clearPaper();
+  var b = state.board, list = sessionsOf(), jobs = [], done = 0, missed = 0;
+  var cards = state.cards.filter(function (c) { return (o.wait || c.status !== 'pending') && (!o.only || c.session === o.only); });
+  if (!cards.length) return Promise.reject(new Error('저장할 조각이 없습니다.'));
+  function one(c) {
+    var pics = h('div', { class: 'pics' }), rest = [];
+    c.files.forEach(function (f, n) {
+      if (!/^image\//.test(f.type)) { rest.push(f.name); return; }
+      if (o.photos) jobs.push(function () { return fileBlob(c, n).then(function (r) { paperUrls.push(r.url); var i = h('img', { src: r.url, alt: f.name }); return i.decode().then(function () { pics.append(i); }); }); });
+      else rest.push(f.name);
+    });
+    return h('article', {}, h('h3', { text: titleOf(c) }), c.body && (c.title || c.body.trim() !== titleOf(c)) ? h('p', { class: 'full', text: c.body }) : null, pics,
+      c.link ? h('p', { class: 'meta', text: c.link }) : null, rest.length ? h('p', { class: 'meta', text: '첨부: ' + rest.join(', ') }) : null,
+      h('p', { class: 'meta', text: [o.names ? c.name || (c.byOwner ? '관리자' : '이름 없음') : '', dateText(c.date), c.tags.map(function (t) { return '#' + t; }).join(' '), c.status === 'pending' ? '확인 기다림' : ''].filter(Boolean).join(', ') }));
+  }
+  var parts = list.length ? list.concat({ id: '', name: '정하지 않음' }).map(function (s) {
+    return { name: s.name, cards: cards.filter(function (c) { return s.id ? c.session === s.id : !sessionName(c.session); }) }; }).filter(function (p) { return p.cards.length; }) : [{ name: '', cards: cards }];
+  var root = h('div', { class: 'paper' }, h('header', {}, h('h1', { text: b.title }), b.desc ? h('p', { class: 'full', text: b.desc }) : null, h('p', { class: 'meta', text: dateText(today()) + ' 저장, 조각 ' + cards.length + '개' })),
+    o.ai ? h('section', { class: 'ai' }, h('h2', { text: 'AI 요약' }), rich(o.ai.text), h('p', { class: 'meta', text: summaryNote(o.ai) + ' AI가 쓴 글이라 틀릴 수 있습니다.' })) : null,
+    parts.map(function (p) { return h('section', {}, p.name ? h('h2', { text: p.name }) : null, p.cards.map(one)); }));
+  var total = jobs.length;
+  function next() {
+    var job = jobs.shift();
+    if (!job || stopped()) return Promise.resolve();
+    return job().catch(function () { missed++; }).then(function () { done++; tell('사진을 가져오는 중입니다(' + done + '/' + total + ').'); return next(); });
+  }
+  if (total) tell('사진을 가져오는 중입니다(0/' + total + ').');
+  return Promise.all([next(), next(), next()]).then(function () {
+    if (stopped()) return;
+    document.body.append(root);
+    tell(missed ? '사진 ' + missed + '장을 가져오지 못했습니다. 그대로 저장하면 그 사진은 빠집니다.' : '준비가 끝났습니다.');
   });
 }
 

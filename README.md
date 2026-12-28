@@ -60,3 +60,10 @@ QR 코드는 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generato
 ## 저장소 코드 업데이트
 
 `src/Code.gs`가 바뀌면 `npm run build` 뒤에 `script/Code.gs`를 앱스 스크립트에 다시 붙여 넣고, `배포` → `배포 관리` → 연필(수정) → 버전 `새 버전` → `배포`를 누릅니다. 이렇게 해야 웹 앱 주소가 그대로 유지됩니다. `setup`은 다시 실행하지 않아도 됩니다.
+
+## AI 요약과 PDF
+
+- 첫 화면의 `AI 설정`에 Google API 키를 넣으면 보드에서 `AI 요약`을 쓸 수 있습니다. 모델은 `gemini-3.5-flash-lite`입니다. 키는 앱스 스크립트의 스크립트 속성에만 저장되고 화면이나 이 저장소에는 남지 않습니다.
+- 요약할 때 공개된 글의 제목, 내용, 태그, 세션 이름과 보드 이름을 구글로 보냅니다. 올린 사람 이름, 첨부 파일, 링크는 보내지 않습니다.
+- Gemini API의 이용 조건(나이 제한, 무료 사용 시 자료 활용)을 먼저 확인해 주세요: https://ai.google.dev/gemini-api/terms
+- `PDF로 저장`은 브라우저의 인쇄 기능을 씁니다.

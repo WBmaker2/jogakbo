@@ -12,6 +12,8 @@ function token(claims, o = {}) {
 }
 module.exports = function (config = {}) {
   const files = new Map(), props = {}, cache = {}, sheets = new Map(), logs = [];
+  // 연습용 구글 AI: 진짜로 요약하지 않고 정해 둔 글을 돌려줍니다.
+  const ai = { key: 'practice-key-1234567890', code: 200, calls: [], text: '## 한눈에 보기\n모둠마다 동네의 장소를 조사했습니다.\n\n## 주요 내용\n- 시장에는 가게가 서른 개쯤 있습니다.\n- 도서관에는 책을 정리하는 번호가 있습니다.\n\n## 더 이야기해 볼 점\n- 장소마다 하는 일이 어떻게 다른지 견주어 보면 좋겠습니다.' };
   let n = 0;
   const blob = (bytes, type, name) => ({ getBytes: () => bytes, getDataAsString: () => Buffer.from(bytes).toString('utf8'), type, name });
   const node = (name, b) => {
@@ -37,12 +39,19 @@ module.exports = function (config = {}) {
     Utilities: { getUuid: () => crypto.randomUUID(), base64Encode: b => Buffer.from(b).toString('base64'), base64Decode: s => Buffer.from(s, 'base64'),
       newBlob: blob, base64DecodeWebSafe: s => Buffer.from(s, 'base64url'), DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
       computeDigest: (_, s) => [...crypto.createHash('sha256').update(s).digest()].map(b => b > 127 ? b - 256 : b), /* 구글처럼 음수 바이트 */ formatDate: d => new Date(+d + 9 * 36e5).toISOString().slice(0, 10) },
-    UrlFetchApp: { fetch: () => ({ getContentText: () => JSON.stringify({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'dev' }] }) }) },
+    UrlFetchApp: { fetch: (url, o) => {
+      if (url === 'https://www.googleapis.com/oauth2/v3/certs') return { getContentText: () => JSON.stringify({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'dev' }] }) };
+      if (!url.startsWith('https://generativelanguage.googleapis.com/v1beta/')) throw new Error('unexpected url');
+      ai.calls.push({ url, ...o, body: o.payload && JSON.parse(o.payload) });
+      const bad = o.headers['x-goog-api-key'] !== ai.key, code = bad ? 400 : ai.code;
+      const text = bad ? '{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}' : JSON.stringify({ status: 'completed', steps: [{ type: 'thought' }, { type: 'model_output', content: [{ type: 'text', text: ai.text }] }] });
+      return { getResponseCode: () => code, getContentText: () => text };
+    } },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: text => ({ text, setMimeType() { return this; } }) }, Logger: { log: x => logs.push(x) } });
   vm.runInContext(build.script({ clientId: CLIENT, admins: ADMINS, ...config }), ctx);
   // 실제 웹사이트처럼 doPost 를 거칩니다.
   const call = (action, data) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ action, data }) } }).text);
   const login = (email = ADMINS[0]) => call('login', { credential: token({ email }) }).data.session;
-  return { ctx, call, login, props, files, sheets, logs };
+  return { ctx, call, login, props, files, sheets, logs, ai };
 };
 Object.assign(module.exports, { token, CLIENT, ADMINS });

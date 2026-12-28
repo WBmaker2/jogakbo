@@ -137,3 +137,34 @@ test('세션이 생기기 전에 만든 보드와 글도 그대로 열린다', (
   const d = m.call('board', { b: b.id }).data; assert.deepEqual(d.board.sessions, []); assert.equal(d.cards[0].title, '옛 글'); assert.equal(d.cards[0].session, '');
   assert.equal(m.call('addSession', { session, b: b.id, name: '새' }).data.sessions.length, 1); assert.equal(m.call('board', { b: b.id }).data.cards.length, 1);
 });
+
+test('AI 키는 확인된 것만 저장되고 화면으로 돌아오지 않는다', () => {
+  const { m, session, b } = start(), S = (a, d) => m.call(a, { session, b: b.id, ...d });
+  for (const a of ['ai', 'saveAiKey', 'summary', 'summarize']) assert.equal(m.call(a, { b: b.id, key: m.ai.key }).code, 'login', a);
+  assert.equal(S('ai').data.ready, false); assert.equal(S('saveAiKey', { key: 'x y' }).ok, false); assert.match(S('saveAiKey', { key: 'wrong-key-1234567890123' }).error, /API 키/); assert.equal(m.props.AI_KEY, undefined);
+  const r = S('saveAiKey', { key: ' ' + m.ai.key + ' ' }); assert.equal(r.data.ready, true); assert.equal(r.data.tail, m.ai.key.slice(-4));
+  for (const a of ['ai', 'summary', 'board', 'boards']) assert.ok(!JSON.stringify(S(a)).includes(m.ai.key), a);
+  assert.ok(m.ai.calls.every(c => !c.url.includes(m.ai.key))); assert.equal(S('saveAiKey', { key: '' }).data.ready, false); assert.equal(m.props.AI_KEY, undefined);
+});
+test('요약에는 공개된 글만 보내고 이름, 링크, 첨부는 보내지 않는다', () => {
+  const { m, session, b, add } = start({ moderate: true }), S = (a, d) => m.call(a, { session, b: b.id, ...d });
+  assert.match(S('summarize').error, /AI 설정/); S('saveAiKey', { key: m.ai.key }); assert.match(S('summarize').error, /요약할 글/);
+  const n = S('addSession', { name: '첫 모둠' }).data.sessions[0].id;
+  add({ title: '열린글', body: '본문', name: '홍길동', link: 'https://secret.example', session: n, files: [{ name: '파일이름.png', data: png }] }, { session });
+  add({ title: '다른글' }, { session }); add({ title: '기다리는글' }); const gone = add({ title: '지운글' }, { session }).data; S('deleteCard', { id: gone.id });
+  const r = S('summarize'); assert.equal(r.data.last.used, 2); const q = m.ai.calls.at(-1).body; assert.equal(q.model, 'gemini-3.5-flash-lite'); assert.equal(q.store, false);
+  for (const x of ['열린글', '본문', '첫 모둠', '다른글']) assert.ok(q.input.includes(x), x);
+  for (const x of ['홍길동', 'secret.example', '파일이름', '기다리는글', '지운글']) assert.ok(!q.input.includes(x), x);
+  assert.equal(S('summary').data.last.text, r.data.last.text); assert.ok(!JSON.stringify(m.call('board', { b: b.id })).includes('한눈에'));
+  S('summarize', { only: n }); assert.ok(!m.ai.calls.at(-1).body.input.includes('다른글')); assert.equal(S('summarize', { only: 'n없음' }).ok, false);
+  S('saveBoard', { board: { ...b, title: '바꿈' } }); assert.equal(S('summary').data.last.part, '첫 모둠');
+});
+test('구글 AI가 거절하면 이유를 알려 주고 앞선 요약을 지킨다', () => {
+  const { m, session, b, add } = start(), S = (a, d) => m.call(a, { session, b: b.id, ...d }); add({ title: '글' }); S('saveAiKey', { key: m.ai.key }); S('summarize');
+  for (const [c, r] of [[429, /한도/], [403, /API 키/], [404, /모델/], [500, /500/]]) { m.ai.code = c; assert.match(S('summarize').error, r); }
+  m.ai.code = 200; m.ai.text = ''; assert.match(S('summarize').error, /빈 답/); assert.match(S('summary').data.last.text, /한눈에/);
+});
+test('글이 아주 많으면 넣은 만큼만 세어 알려 준다', () => {
+  const { m, session, b, add } = start(); for (let i = 0; i < 30; i++) add({ title: 't' + i, body: '가'.repeat(4000) }); m.call('saveAiKey', { session, key: m.ai.key });
+  const l = m.call('summarize', { session, b: b.id }).data.last; assert.equal(l.total, 30); assert.ok(l.used > 20 && l.used < 30);
+});
