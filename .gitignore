@@ -4,3 +4,8 @@ script/
 node_modules/
 .DS_Store
 docs/
+.firebase/
+firebase-debug.log
+client_secret*.json
+*.pem
+jogakbo-logo-*.png
