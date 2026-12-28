@@ -26,28 +26,28 @@ test('나만 보기와 보기 전용을 지킨다', () => {
 });
 test('나만 보기로 바꾸면 이미 올라온 파일도 막힌다', () => {
   const { m, session, b, add } = start(); const c = add({ files: [{ name: 'a.png', data: png, thumb: png }] }).data;
-  assert.equal(m.call('file', { id: c.id, n: 0 }).ok, true);
+  assert.equal(m.call('file', { b: b.id, id: c.id, n: 0 }).ok, true);
   m.call('saveBoard', { session, board: { ...b, access: 'private' } });
-  assert.equal(m.call('file', { id: c.id, n: 0 }).ok, false); assert.deepEqual(m.call('thumbs', { ids: [c.id] }).data, {});
+  assert.equal(m.call('file', { b: b.id, id: c.id, n: 0 }).ok, false); assert.equal(m.call('thumbs', { b: b.id, ids: [c.id] }).ok, false);
 });
 test('확인 전 조각과 파일은 관리자와 올린 사람에게만 보인다', () => {
   const { m, session, b, add } = start({ moderate: true });
   const c = add({ title: '비밀', files: [{ name: 'a.png', data: png, thumb: png }] }).data; assert.equal(c.status, 'pending');
   const count = x => m.call('board', { b: b.id, ...x }).data.cards.length;
   assert.deepEqual([count({}), count({ mine: [c.token] }), count({ session })], [0, 1, 1]);
-  assert.equal(m.call('file', { id: c.id, n: 0 }).ok, false); assert.deepEqual(m.call('thumbs', { ids: [c.id] }).data, {});
-  assert.equal(m.call('file', { id: c.id, n: 0, session }).data.data, png);
-  m.call('setStatus', { session, id: c.id, open: true }); assert.equal(count({}), 1);
-  m.call('editCard', { id: c.id, mine: [c.token], card: { title: '고침' } }); assert.equal(count({}), 0);
+  assert.equal(m.call('file', { b: b.id, id: c.id, n: 0 }).ok, false); assert.deepEqual(m.call('thumbs', { b: b.id, ids: [c.id] }).data, {});
+  assert.equal(m.call('file', { b: b.id, id: c.id, n: 0, session }).data.data, png);
+  m.call('setStatus', { session, b: b.id, id: c.id, open: true }); assert.equal(count({}), 1);
+  m.call('editCard', { b: b.id, id: c.id, mine: [c.token], card: { title: '고침' } }); assert.equal(count({}), 0);
 });
 test('비밀 값이 밖으로 나가지 않는다', () => {
   const { m, b, add } = start(); const c = add({ title: 'a', files: [{ name: 'a.png', data: png, thumb: png }] }).data;
   const s = JSON.stringify(m.call('board', { b: b.id })); assert.ok(!s.includes(c.token) && !s.includes('drive') && !s.includes('folder'));
 });
 test('남의 조각은 고치거나 지울 수 없고, 내 것은 지우면 휴지통으로 간다', () => {
-  const { m, add } = start(); const c = add({ title: 'a', files: [{ name: 'a.png', data: png, thumb: png }] }).data;
-  assert.equal(m.call('deleteCard', { id: c.id }).ok, false); assert.equal(m.call('editCard', { id: c.id, mine: ['x'], card: { title: 'b' } }).ok, false);
-  assert.equal(m.call('deleteCard', { id: c.id, mine: [c.token] }).ok, true);
+  const { m, b, add } = start(); const c = add({ title: 'a', files: [{ name: 'a.png', data: png, thumb: png }] }).data;
+  assert.equal(m.call('deleteCard', { b: b.id, id: c.id }).ok, false); assert.equal(m.call('editCard', { b: b.id, id: c.id, mine: ['x'], card: { title: 'b' } }).ok, false);
+  assert.equal(m.call('deleteCard', { b: b.id, id: c.id, mine: [c.token] }).ok, true);
   assert.equal([...m.files.values()].filter(f => f.trashed).length, 2);
 });
 test('위험한 파일과 링크, 빈 조각을 거절한다', () => {
@@ -63,7 +63,7 @@ test('가장 긴 글도 저장되고 수식은 글자로 남는다', () => {
 test('보드를 지우면 조각도 검색되지 않는다', () => {
   const { m, session, b, add } = start(); const c = add({ title: '찾기' }).data; m.call('deleteBoard', { session, b: b.id });
   assert.equal(m.call('search', { session, q: '찾기' }).data.length, 0); assert.equal(m.call('board', { b: b.id }).ok, false);
-  assert.equal(m.call('file', { id: c.id, n: 0 }).ok, false);
+  assert.equal(m.call('file', { b: b.id, id: c.id, n: 0 }).ok, false);
 });
 
 const { token, ADMINS } = mock;
@@ -92,4 +92,28 @@ test('로그아웃하거나 기한이 지나면 관리할 수 없고, 로그인 
   m.call('logout', { session: a }); assert.equal(m.call('boards', { session: a }).code, 'login'); assert.equal(m.call('boards', { session: b }).ok, true);
   for (const k in m.props) if (k.startsWith('S_')) m.props[k] = JSON.stringify({ ...JSON.parse(m.props[k]), exp: 1 });
   assert.equal(m.call('boards', { session: b }).code, 'login');
+});
+
+test('보드마다 폴더와 시트가 따로 생기고 글과 파일이 섞이지 않는다', () => {
+  const { m, session, b, add } = start(); const b2 = m.call('saveBoard', { session, board: { title: '둘째', access: 'post' } }).data;
+  const c = add({ title: '=1+1', files: [{ name: 'a.png', data: png, thumb: png }] }).data; m.call('addCard', { b: b2.id, card: { title: '다른 글' } });
+  const all = [...m.files.values()], root = all.find(f => f.name === '조각보'), kids = p => all.filter(f => f.parent === p.id), dir = n => kids(root).find(f => f.name === n);
+  assert.deepEqual(kids(root).map(f => f.name).sort(), ['둘째', '보드', '보드 목록']);
+  assert.deepEqual(kids(dir('보드')).map(f => f.name).sort(), ['미리보기', '보드 내용', '첨부 파일']);
+  assert.deepEqual(kids(kids(dir('보드')).find(f => f.name === '첨부 파일')).map(f => f.name), ['a.png']);
+  assert.deepEqual(kids(kids(dir('둘째')).find(f => f.name === '첨부 파일')), []);
+  const rows = m.sheets.get(kids(dir('보드')).find(f => f.name === '보드 내용').id).getSheets()[0].rows; assert.equal(rows.length, 2); assert.equal(rows[1][4], "'=1+1");
+  assert.equal(m.call('board', { b: b2.id }).data.cards.length, 1); assert.equal(m.call('file', { b: b2.id, id: c.id, n: 0 }).ok, false);
+  assert.deepEqual(m.call('boards', { session }).data.map(x => x.count), [1, 1]); assert.ok(!JSON.stringify(m.call('boards', { session })).includes('drivefolder'));
+  m.call('saveBoard', { session, board: { ...b, title: '새 이름' } }); assert.ok(dir('새 이름'));
+  m.call('deleteCard', { session, b: b.id, id: c.id }); assert.equal(m.call('boards', { session }).data.find(x => x.id === b.id).count, 0);
+});
+test('저장 위치는 관리자만 옮기고, 옮긴 뒤에도 그대로 쓸 수 있다', () => {
+  const { m, session, b, add } = start(); add({ title: '글' }); const root = [...m.files.values()].find(f => f.name === '조각보');
+  const target = m.ctx.DriveApp.createFolder('학교 자료'), link = 'https://drive.google.com/drive/u/0/folders/' + target.id + '?usp=sharing';
+  assert.equal(m.call('moveStorage', { link }).ok, false); assert.equal(m.call('storage', {}).ok, false);
+  assert.equal(m.call('moveStorage', { session, link }).data.parent, '학교 자료'); assert.equal(root.parent, target.id);
+  for (const bad of ['https://example.com', 'https://drive.google.com/drive/folders/nonexistent123', 'https://drive.google.com/drive/folders/' + root.id]) assert.equal(m.call('moveStorage', { session, link: bad }).ok, false, bad);
+  assert.equal(root.parent, target.id); add({ title: '또' }); assert.equal(m.call('board', { b: b.id }).data.cards.length, 2);
+  assert.equal(m.call('moveStorage', { session, link: '' }).data.parent, '내 드라이브');
 });

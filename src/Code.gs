@@ -27,12 +27,9 @@ function setup() {
     var p = PropertiesService.getScriptProperties();
     if (!p.getProperty('SHEET')) {
       var folder = DriveApp.createFolder('조각보');
-      var ss = SpreadsheetApp.create('조각보 데이터');
-      ss.getSheets()[0].setName('boards');
-      ss.insertSheet('cards');
-      DriveApp.getFileById(ss.getId()).moveTo(folder);
+      var ss = newSheet_('보드 목록', folder);
       p.setProperty('FOLDER', folder.getId());
-      p.setProperty('SHEET', ss.getId());
+      p.setProperty('SHEET', ss);
     }
     Logger.log('준비가 끝났습니다. 이제 웹 앱으로 배포해 주세요.');
   } finally { lock.releaseLock(); }
@@ -127,13 +124,11 @@ var ACTIONS_ = {
   } },
 
   boards: { owner: true, run: function () {
-    var cards = rows_('cards').filter(live_);
-    return rows_('boards').filter(live_).map(function (b) {
-      var mine = cards.filter(function (c) { return c.board === b.id; });
-      b.count = mine.length;
-      b.pending = mine.filter(function (c) { return c.status === 'pending'; }).length;
-      delete b.folder;
-      return b;
+    return boards_().map(function (b) {
+      var out = pub_(b);
+      out.count = b.count || 0;
+      out.pending = b.pending || 0;
+      return out;
     }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
   } },
 
@@ -145,37 +140,45 @@ var ACTIONS_ = {
     };
     if (!next.title) fail_('보드 이름을 적어 주세요.');
     if (v.id) {
-      return pub_(update_('boards', v.id, function (b) { for (var k in next) b[k] = next[k]; }));
+      var old = board_(v.id, true);
+      if (old.title !== next.title) DriveApp.getFolderById(old.folder).setName(next.title);
+      return pub_(update_(prop_('SHEET'), v.id, function (b) { for (var k in next) b[k] = next[k]; }));
     }
     next.id = randomId_('b');
     next.at = new Date().toISOString();
-    next.folder = DriveApp.getFolderById(prop_('FOLDER')).createFolder(next.title).getId();
-    insert_('boards', next);
+    // 보드 폴더 하나에 글(시트)과 첨부 파일이 모두 들어갑니다.
+    var folder = DriveApp.getFolderById(prop_('FOLDER')).createFolder(next.title);
+    next.folder = folder.getId();
+    next.files = folder.createFolder('첨부 파일').getId();
+    next.thumbs = folder.createFolder('미리보기').getId();
+    next.sheet = newSheet_('보드 내용', folder);
+    locked_(function () {
+      SpreadsheetApp.openById(next.sheet).getSheets()[0].appendRow(CARD_HEAD_);
+      sheet_(prop_('SHEET')).appendRow([next.id, JSON.stringify(next)]);
+    });
     return pub_(next);
   } },
 
   deleteBoard: { owner: true, run: function (d) {
     var b = board_(d.b, true);
-    update_('boards', b.id, function (x) { x.deleted = true; });
+    update_(prop_('SHEET'), b.id, function (x) { x.deleted = true; });
     DriveApp.getFolderById(b.folder).setTrashed(true);
     return true;
   } },
 
   search: { owner: true, run: function (d) {
-    var q = text_(d.q, 100).toLowerCase(), names = {};
+    var q = text_(d.q, 100).toLowerCase(), names = {}, all = [];
     if (!q) return [];
-    rows_('boards').filter(live_).forEach(function (b) { names[b.id] = b.title; });
-    return rows_('cards').filter(function (c) {
-      return live_(c) && names[c.board] &&
+    boards_().forEach(function (b) { names[b.id] = b.title; if (b.count) all = all.concat(rows_(b.sheet)); });
+    return all.filter(function (c) {
+      return live_(c) &&
         [c.title, c.body, c.name, c.link].concat(c.tags.map(function (t) { return '#' + t; })).join('\n').toLowerCase().indexOf(q) >= 0;
-    }).slice(-100).reverse().map(function (c) { c = pubCard_(c, d, true); c.boardTitle = names[c.board]; return c; });
+    }).sort(function (x, y) { return x.at < y.at ? 1 : -1; }).slice(0, 100).map(function (c) { c = pubCard_(c, d, true); c.boardTitle = names[c.board]; return c; });
   } },
 
   board: { run: function (d, owner) {
     var b = board_(d.b, owner);
-    return { board: pub_(b), owner: owner, cards: rows_('cards').filter(function (c) {
-      return c.board === b.id && canSee_(c, d, owner);
-    }).map(function (c) { return pubCard_(c, d, owner); }) };
+    return { board: pub_(b), owner: owner, cards: rows_(b.sheet).filter(function (c) { return canSee_(c, d, owner); }).map(function (c) { return pubCard_(c, d, owner); }) };
   } },
 
   addCard: { run: function (d, owner) {
@@ -192,7 +195,10 @@ var ACTIONS_ = {
     c.status = b.moderate && !owner ? 'pending' : 'open';
     c.byOwner = owner;
     c.files = storeFiles_(b, files);
-    insert_('cards', c);
+    locked_(function () {
+      sheet_(b.sheet).appendRow(cardRow_(c));
+      recount_(b);
+    });
     var out = pubCard_(c, d, owner);
     out.token = c.token;
     out.mine = true;
@@ -200,20 +206,20 @@ var ACTIONS_ = {
   } },
 
   editCard: { run: function (d, owner) {
-    var c = card_(d.id, d, owner), b = board_(c.board, owner);
+    var b = board_(d.b, owner), c = card_(b, d, owner);
     mayChange_(c, b, d, owner);
     var next = fields_(d.card || {});
     if (!next.title && !next.body && !next.link && !c.files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
-    return pubCard_(update_('cards', c.id, function (x) {
+    return pubCard_(changeCard_(b, c.id, function (x) {
       for (var k in next) x[k] = next[k];
       if (b.moderate && !owner) x.status = 'pending';
     }), d, owner);
   } },
 
   deleteCard: { run: function (d, owner) {
-    var c = card_(d.id, d, owner);
-    mayChange_(c, board_(c.board, owner), d, owner);
-    update_('cards', c.id, function (x) { x.deleted = true; });
+    var b = board_(d.b, owner), c = card_(b, d, owner);
+    mayChange_(c, b, d, owner);
+    changeCard_(b, c.id, function (x) { x.deleted = true; });
     c.files.forEach(function (f) {
       [f.id, f.thumb].forEach(function (id) { if (id) DriveApp.getFileById(id).setTrashed(true); });
     });
@@ -221,15 +227,13 @@ var ACTIONS_ = {
   } },
 
   setStatus: { owner: true, run: function (d) {
-    return pubCard_(update_('cards', d.id, function (c) { c.status = d.open ? 'open' : 'pending'; }), d, true);
+    return pubCard_(changeCard_(board_(d.b, true), d.id, function (c) { c.status = d.open ? 'open' : 'pending'; }), d, true);
   } },
 
   thumbs: { run: function (d, owner) {
-    var want = (Array.isArray(d.ids) ? d.ids : []).slice(0, 12), out = {}, cache = CacheService.getScriptCache(), boards = {};
-    rows_('boards').filter(live_).forEach(function (b) { boards[b.id] = b; });
-    rows_('cards').forEach(function (c) {
-      var b = boards[c.board];
-      if (want.indexOf(c.id) < 0 || !b || (!owner && b.access === 'private') || !canSee_(c, d, owner)) return;
+    var want = (Array.isArray(d.ids) ? d.ids : []).slice(0, 12), out = {}, cache = CacheService.getScriptCache();
+    rows_(board_(d.b, owner).sheet).forEach(function (c) {
+      if (want.indexOf(c.id) < 0 || !canSee_(c, d, owner)) return;
       var f = c.files.filter(function (x) { return x.thumb; })[0];
       if (!f) return;
       var s = cache.get(f.thumb);
@@ -243,9 +247,22 @@ var ACTIONS_ = {
   } },
 
   file: { run: function (d, owner) {
-    var c = card_(d.id, d, owner), f = c.files[Number(d.n)];
+    var c = card_(board_(d.b, owner), d, owner), f = c.files[Number(d.n)];
     if (!f) fail_('파일을 찾을 수 없습니다.');
     return { name: f.name, type: f.type, data: Utilities.base64Encode(DriveApp.getFileById(f.id).getBlob().getBytes()) };
+  } },
+
+  storage: { owner: true, run: function () { return storage_(); } },
+
+  // 조각보 폴더를 통째로 옮기므로 이미 만든 보드도 함께 따라갑니다.
+  moveStorage: { owner: true, run: function (d) {
+    var link = text_(d.link, 300), m = link.match(/\/folders\/([\w-]{10,})/) || link.match(/^([\w-]{10,})$/), target;
+    if (link && !m) fail_('드라이브에서 폴더를 열고 주소창의 주소를 그대로 붙여 넣어 주세요.');
+    try { target = m ? DriveApp.getFolderById(m[1]) : DriveApp.getRootFolder(); target.getName(); }
+    catch (e) { fail_('그 폴더를 열 수 없습니다. 저장소를 설치한 구글 계정으로 볼 수 있는 폴더인지 확인해 주세요.'); }
+    try { DriveApp.getFolderById(prop_('FOLDER')).moveTo(target); }
+    catch (e) { fail_('그 폴더로 옮길 수 없습니다. 조각보 폴더의 안쪽이 아닌, 편집할 수 있는 폴더를 골라 주세요.'); }
+    return storage_();
   } }
 };
 
@@ -255,15 +272,19 @@ function isMine_(c, d) {
   return (Array.isArray(d.mine) ? d.mine : []).indexOf(c.token) >= 0;
 }
 function canSee_(c, d, owner) { return live_(c) && (owner || c.status === 'open' || isMine_(c, d)); }
+function boards_() { return rows_(prop_('SHEET')).filter(live_); }
+function storage_() {
+  var f = DriveApp.getFolderById(prop_('FOLDER')), up = f.getParents();
+  return { name: f.getName(), url: f.getUrl(), parent: up.hasNext() ? up.next().getName() : '' };
+}
 function board_(id, owner) {
-  var b = rows_('boards').filter(function (x) { return x.id === id && live_(x); })[0];
+  var b = boards_().filter(function (x) { return x.id === id; })[0];
   if (!b || (!owner && b.access === 'private')) fail_('보드를 찾을 수 없거나 공개되지 않은 보드입니다.');
   return b;
 }
-function card_(id, d, owner) {
-  var c = rows_('cards').filter(function (x) { return x.id === id && canSee_(x, d, owner); })[0];
+function card_(b, d, owner) {
+  var c = rows_(b.sheet).filter(function (x) { return x.id === d.id && canSee_(x, d, owner); })[0];
   if (!c) fail_('조각을 찾을 수 없습니다. 지워졌을 수 있습니다.');
-  board_(c.board, owner);
   return c;
 }
 function mayChange_(c, b, d, owner) {
@@ -311,41 +332,65 @@ function checkFiles_(list) {
 }
 function storeFiles_(b, files) {
   if (!files.length) return [];
-  var folder = DriveApp.getFolderById(b.folder);
+  var folder = DriveApp.getFolderById(b.files), small = DriveApp.getFolderById(b.thumbs);
   return files.map(function (f) {
     var bytes = Utilities.base64Decode(f.data);
     var out = { id: folder.createFile(Utilities.newBlob(bytes, f.type, f.name)).getId(), name: f.name, type: f.type, size: bytes.length };
-    if (f.thumb) out.thumb = folder.createFile(Utilities.newBlob(Utilities.base64Decode(f.thumb), 'image/jpeg', '미리보기_' + f.name + '.jpg')).getId();
+    if (f.thumb) out.thumb = small.createFile(Utilities.newBlob(Utilities.base64Decode(f.thumb), 'image/jpeg', '미리보기_' + f.name + '.jpg')).getId();
     return out;
   });
 }
 
-/* 시트: 한 줄에 [id, JSON]. JSON은 { 로 시작하므로 수식으로 바뀌지 않습니다. */
-function sheet_(name) { return SpreadsheetApp.openById(prop_('SHEET')).getSheetByName(name); }
-function rows_(name) {
-  var s = sheet_(name), n = s.getLastRow();
-  return n ? s.getRange(1, 2, n, 1).getValues().map(function (r) { return JSON.parse(r[0]); }) : [];
+/*
+ * 시트: 첫 두 칸이 [id, JSON]이고 프로그램은 이 두 칸만 읽습니다.
+ * 보드 내용 시트의 나머지 칸은 드라이브에서 사람이 바로 읽을 수 있게 적어 두는 사본입니다.
+ */
+var CARD_HEAD_ = ['번호', '{}', '날짜', '이름', '제목', '내용', '태그', '링크', '상태', '첨부 파일'];
+function cardRow_(c) {
+  // 앞에 ' 를 붙여야 = 로 시작하는 글이 수식으로 실행되지 않습니다.
+  return [c.id, JSON.stringify(c)].concat([c.date, c.name, c.title, c.body, c.tags.join(', '), c.link,
+    c.deleted ? '지움' : c.status === 'pending' ? '확인 기다림' : '공개', c.files.map(function (f) { return f.name; }).join(', ')].map(function (v) { return "'" + v; }));
+}
+function newSheet_(name, folder) {
+  var id = SpreadsheetApp.create(name).getId();
+  DriveApp.getFileById(id).moveTo(folder);
+  return id;
+}
+function sheet_(id) { return SpreadsheetApp.openById(id).getSheets()[0]; }
+function rows_(id) {
+  var s = sheet_(id), n = s.getLastRow();
+  return n ? s.getRange(1, 2, n, 1).getValues().map(function (r) { return JSON.parse(r[0]); }).filter(function (x) { return x.id; }) : [];
 }
 function locked_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) fail_('지금 저장이 몰리고 있습니다. 잠시 뒤 다시 시도해 주세요.');
   try { var out = fn(); SpreadsheetApp.flush(); return out; } finally { lock.releaseLock(); }
 }
-function insert_(name, obj) {
-  locked_(function () { sheet_(name).appendRow([obj.id, JSON.stringify(obj)]); });
-}
-function update_(name, id, change) {
-  return locked_(function () {
-    var s = sheet_(name), all = rows_(name);
-    for (var i = 0; i < all.length; i++) {
-      if (all[i].id === id && live_(all[i])) {
-        change(all[i]);
-        s.getRange(i + 1, 2).setValue(JSON.stringify(all[i]));
-        return all[i];
-      }
+// locked_ 안에서만 부릅니다.
+function write_(sheetId, id, change, toRow) {
+  var s = sheet_(sheetId), n = s.getLastRow(), all = n ? s.getRange(1, 2, n, 1).getValues() : [];
+  for (var i = 0; i < all.length; i++) {
+    var x = JSON.parse(all[i][0]);
+    if (x.id === id && live_(x)) {
+      change(x);
+      var row = toRow(x);
+      s.getRange(i + 1, 1, 1, row.length).setValues([row]);
+      return x;
     }
-    fail_('이미 지워졌거나 찾을 수 없습니다.');
-  });
+  }
+  fail_('이미 지워졌거나 찾을 수 없습니다.');
+}
+function plainRow_(x) { return [x.id, JSON.stringify(x)]; }
+function update_(sheetId, id, change) { return locked_(function () { return write_(sheetId, id, change, plainRow_); }); }
+function changeCard_(b, id, change) {
+  return locked_(function () { var c = write_(b.sheet, id, change, cardRow_); recount_(b); return c; });
+}
+function recount_(b) {
+  var all = rows_(b.sheet).filter(live_);
+  write_(prop_('SHEET'), b.id, function (x) {
+    x.count = all.length;
+    x.pending = all.filter(function (c) { return c.status === 'pending'; }).length;
+  }, plainRow_);
 }
 function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
 function randomId_(prefix) { return prefix + Utilities.getUuid().replace(/-/g, ''); }

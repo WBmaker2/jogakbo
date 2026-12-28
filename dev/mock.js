@@ -15,17 +15,19 @@ module.exports = function (config = {}) {
   let n = 0;
   const blob = (bytes, type, name) => ({ getBytes: () => bytes, getDataAsString: () => Buffer.from(bytes).toString('utf8'), type, name });
   const node = (name, b) => {
-    const f = { id: 'drive' + ++n, name, trashed: false, getId: () => f.id, setTrashed: v => { f.trashed = v; return f; },
-      getBlob: () => b, moveTo: p => { f.parent = p.id; return f; },
+    const f = { id: 'drivefolder' + ++n, name, trashed: false, getId: () => f.id, getName: () => f.name, setName: v => { f.name = v; return f; }, getUrl: () => 'https://drive.google.com/drive/folders/' + f.id,
+      getParents: () => { const p = [files.get(f.parent) || root]; return { hasNext: () => p.length > 0, next: () => p.pop() }; }, setTrashed: v => { f.trashed = v; return f; },
+      getBlob: () => b, moveTo: p => { for (let x = p; x; x = files.get(x.parent)) if (x === f) throw new Error('cycle'); f.parent = p.id; return f; },
       createFolder: x => Object.assign(node(x), { parent: f.id }), createFile: x => Object.assign(node(x.name, x), { parent: f.id }) };
     files.set(f.id, f); return f;
   };
+  const root = node('내 드라이브');
   const get = id => { if (!files.has(id)) throw new Error('no file ' + id); return files.get(id); };
   const sheet = name => { const rows = []; const s = { rows, setName: v => { name = v; return s; }, getName: () => name, getLastRow: () => rows.length,
     appendRow: r => { if (r.some(c => String(c).length > 50000)) throw new Error('cell too long'); rows.push([...r]); },
-    getRange: (r, c, h = 1) => ({ getValues: () => rows.slice(r - 1, r - 1 + h).map(x => [x[c - 1]]), setValue: v => { rows[r - 1][c - 1] = v; } }) }; return s; };
+    getRange: (r, c, h = 1) => ({ setValues: v => { v.forEach((row, i) => { if (row.some(x => String(x).length > 50000)) throw new Error('cell too long'); row.forEach((x, j) => { rows[r - 1 + i][c - 1 + j] = x; }); }); }, getValues: () => rows.slice(r - 1, r - 1 + h).map(x => [x[c - 1]]), setValue: v => { rows[r - 1][c - 1] = v; } }) }; return s; };
   const ctx = vm.createContext({ console,
-    DriveApp: { createFolder: x => node(x), getFolderById: get, getFileById: get },
+    DriveApp: { createFolder: x => node(x), getFolderById: get, getFileById: get, getRootFolder: () => root },
     SpreadsheetApp: { create: x => { const f = node(x), list = [sheet('시트1')];
       const ss = { getId: () => f.id, getSheets: () => list, insertSheet: v => { const s = sheet(v); list.push(s); return s; }, getSheetByName: v => list.find(s => s.getName() === v) };
       sheets.set(f.id, ss); return ss; }, openById: id => sheets.get(id), flush() {} },

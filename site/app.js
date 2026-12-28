@@ -146,9 +146,22 @@ function home(list) {
   }
   show(h('header', { class: 'top' }, h('div', { class: 'name' }, h('h1', { text: '조각보' }), h('p', { class: 'desc', text: (store.get('email') || '') + ' 계정으로 관리하는 중입니다.' })),
     h('div', { class: 'acts' }, h('button', { class: 'btn main', text: '보드 만들기', onclick: function () { editBoard(); } }),
-      h('button', { class: 'btn', text: '로그아웃', onclick: logout }))),
+      h('button', { class: 'btn', text: '저장 위치', onclick: storage }), h('button', { class: 'btn', text: '로그아웃', onclick: logout }))),
     h('div', { class: 'tools' }, search), area);
   boards();
+}
+function storage() {
+  dialog('#9DBB97', function (box, close) {
+    var where = h('p', { role: 'status', text: '저장 위치를 확인하는 중입니다.' }), link = h('input', { type: 'text', placeholder: 'https://drive.google.com/drive/folders/...', maxlength: 300, required: true }), err = errorLine(), save = h('button', { class: 'btn main', text: '옮기기' });
+    function tell(s) { where.replaceChildren('지금은 ' + (s.parent ? '"' + s.parent + '" 안의 ' : '') + '"' + s.name + '" 폴더에 저장합니다. ', h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer', text: '드라이브에서 열기' })); }
+    api('storage').then(tell, function (e) { where.textContent = ''; err.textContent = e.message; });
+    box.append(h('h2', { text: '저장 위치' }), where, h('p', { text: '보드를 만들 때마다 이 안에 보드 이름으로 폴더가 생기고, 글과 첨부 파일이 그 폴더에 따로 모입니다.' }),
+      h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
+        e.preventDefault();
+        busy(save, err, '옮기는 중', function () { return api('moveStorage', { link: link.value }).then(function (s) { tell(s); link.value = ''; toast('옮겼습니다'); }); });
+      } }, h('label', {}, '옮길 폴더 주소', link, h('small', { text: '드라이브에서 원하는 폴더를 열고 주소를 붙여 넣어 주세요. 이미 만든 보드도 함께 옮겨집니다.' })),
+        err, h('div', { class: 'acts' }, save, h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close }))));
+  });
 }
 var ACCESS = { private: '관리자만 보기', view: '링크로 보기', post: '링크로 보고 올리기' };
 function editBoard(b) {
@@ -310,14 +323,19 @@ function calendar(area, cards) {
   area.replaceChildren(h('div', { class: 'calhead' }, h('button', { class: 'btn', text: '이전 달', onclick: move(-1) }), h('h2', { text: y + '년 ' + (mo + 1) + '월' }), h('button', { class: 'btn', text: '다음 달', onclick: move(1) })), grid);
 }
 function askThumbs(cards) {
-  var ids = cards.filter(function (c) { return !asked[c.id] && c.files.some(function (f) { return f.thumb; }); }).map(function (c) { return c.id; });
-  ids.forEach(function (id) { asked[id] = true; });
-  for (var i = 0; i < ids.length; i += 8) (function (part) {
-    api('thumbs', { ids: part }).then(function (got) {
+  var groups = {};
+  cards.forEach(function (c) {
+    if (asked[c.id] || !c.files.some(function (f) { return f.thumb; })) return;
+    asked[c.id] = true;
+    (groups[c.board] = groups[c.board] || []).push(c.id);
+  });
+  Object.keys(groups).forEach(function (b) { for (var i = 0; i < groups[b].length; i += 8) load(b, groups[b].slice(i, i + 8)); });
+  function load(b, part) {
+    api('thumbs', { b: b, ids: part }).then(function (got) {
       Object.assign(thumbs, got);
       document.querySelectorAll('[data-pic]').forEach(function (el) { var s = got[el.dataset.pic]; if (s) el.style.backgroundImage = 'url("' + s + '")'; });
     }, function () { part.forEach(function (id) { delete asked[id]; }); });
-  })(ids.slice(i, i + 8));
+  }
 }
 
 /* 조각 보기 */
@@ -328,7 +346,7 @@ function youtube(link) {
   } catch (e) { return ''; }
 }
 function fileBlob(c, n) {
-  return api('file', { id: c.id, n: n }).then(function (f) {
+  return api('file', { b: c.board, id: c.id, n: n }).then(function (f) {
     var s = atob(f.data), a = new Uint8Array(s.length);
     for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
     return { url: URL.createObjectURL(new Blob([a], { type: f.type })), name: f.name };
@@ -366,10 +384,10 @@ function openCard(c, where) {
     if (c.tags.length) box.append(h('p', { text: c.tags.map(function (t) { return '#' + t; }).join(' ') }));
     box.append(err, h('div', { class: 'acts' },
       own ? (pub = h('button', { class: 'btn' + (c.status === 'pending' ? ' main' : ''), text: c.status === 'pending' ? '공개하기' : '공개 멈추기', onclick: function () {
-        busy(pub, err, '바꾸는 중', function () { return api('setStatus', { id: c.id, open: c.status === 'pending' }).then(changed(c.status === 'pending' ? '공개했습니다' : '공개를 멈췄습니다')); }); } })) : null,
+        busy(pub, err, '바꾸는 중', function () { return api('setStatus', { b: c.board, id: c.id, open: c.status === 'pending' }).then(changed(c.status === 'pending' ? '공개했습니다' : '공개를 멈췄습니다')); }); } })) : null,
       can ? h('button', { class: 'btn', text: '고치기', onclick: function () { close(); editCard(c, where); } }) : null,
       can ? h('button', { class: 'btn warn', text: '지우기', onclick: function () {
-        confirmBox('이 조각을 지울까요?', '화면에서 사라집니다. 올린 파일은 관리자의 드라이브 휴지통으로 옮겨집니다.', '조각 지우기', function () { return api('deleteCard', { id: c.id }).then(changed('지웠습니다')); }); } }) : null,
+        confirmBox('이 조각을 지울까요?', '화면에서 사라집니다. 올린 파일은 관리자의 드라이브 휴지통으로 옮겨집니다.', '조각 지우기', function () { return api('deleteCard', { b: c.board, id: c.id }).then(changed('지웠습니다')); }); } }) : null,
       h('button', { class: 'btn', text: '닫기', onclick: close })));
     d.addEventListener('close', function () { urls.forEach(function (u) { URL.revokeObjectURL(u); }); });
   });
@@ -387,7 +405,7 @@ function editCard(c, where) {
       e.preventDefault();
       busy(save, err, c ? '저장하는 중' : '올리는 중', function () {
         var card = { title: title.value, body: body.value, link: link.value.trim(), tags: tags.value.split(/[\s,]+/), date: date.value, name: name.value };
-        if (c) return api('editCard', { id: c.id, card: card }).then(function () { close(); if (where) open(); else return refresh().then(function () { toast('저장했습니다'); }); });
+        if (c) return api('editCard', { b: c.board, id: c.id, card: card }).then(function () { close(); if (where) open(); else return refresh().then(function () { toast('저장했습니다'); }); });
         store.set('name', name.value.trim());
         if (files.files.length > 4) return Promise.reject(new Error('파일은 한 조각에 4개까지 올릴 수 있습니다.'));
         return Promise.all([].map.call(files.files, readFile)).then(function (list) { card.files = list; return api('addCard', { b: state.b, card: card }); }).then(function (n) {
