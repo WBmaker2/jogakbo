@@ -1,1 +1,1 @@
-var CONFIG = {"scriptUrl":"","clientId":"158576539577-jrquomck6pg1tve57jhq17jo1gflstle.apps.googleusercontent.com"};
+var CONFIG = {"scriptUrl":"https://script.google.com/macros/s/AKfycbwV_l2avgMWK1A-dSqBWhC0ynRegNjsrs2xsu_W4KI4hwvFmjoeojAHDt7wiEWbIYjpEw/exec","clientId":"158576539577-jrquomck6pg1tve57jhq17jo1gflstle.apps.googleusercontent.com"};
