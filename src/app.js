@@ -1,11 +1,15 @@
 (function () {
 'use strict';
 var app = document.getElementById('app'), memory = {};
+// 주소의 s 는 동료 선생님의 저장소 번호입니다. 저장소마다 이 브라우저의 기억을 따로 둡니다.
+var HOST = /^[\w-]{20,200}$/.test(param('s')) && CONFIG.scriptUrl.indexOf('/' + param('s') + '/') < 0 ? param('s') : '', SPACE = HOST ? HOST.slice(-24) + '.' : '', STORAGE = HOST ? 'https://script.google.com/macros/s/' + HOST + '/exec' : CONFIG.scriptUrl;
+function param(k) { return new URLSearchParams(location.search).get(k) || ''; }
+function route(o) { var q = [o.b ? 'b=' + o.b : '', o.desk ? 'desk=1' : '', HOST ? 's=' + HOST : ''].filter(Boolean).join('&'); return location.pathname + (q ? '?' + q : ''); }
 var store = {
-  get: function (k) { try { return JSON.parse(localStorage.getItem('jogakbo.' + k)); } catch (e) { return memory[k] || null; } },
-  set: function (k, v) { memory[k] = v; try { v == null ? localStorage.removeItem('jogakbo.' + k) : localStorage.setItem('jogakbo.' + k, JSON.stringify(v)); } catch (e) {} }
+  get: function (k) { try { return JSON.parse(localStorage.getItem('jogakbo.' + SPACE + k)); } catch (e) { return memory[k] || null; } },
+  set: function (k, v) { memory[k] = v; try { v == null ? localStorage.removeItem('jogakbo.' + SPACE + k) : localStorage.setItem('jogakbo.' + SPACE + k, JSON.stringify(v)); } catch (e) {} }
 };
-var state = { b: boardId(), board: null, cards: [], owner: false, view: 'cols', tag: '', q: '', news: false, known: null, month: null, fresh: '' };
+var state = { b: boardId(), board: null, cards: [], owner: false, view: 'cols', tag: '', q: '', news: false, known: null, month: null, fresh: '', me: null, my: false, desk: !!param('desk'), rev: '' };
 var thumbs = {}, asked = {}, visit = 0, seen = {}; // seen: 이 창을 여는 동안만 기억하는 지난 화면
 
 function h(tag, props) {
@@ -24,10 +28,27 @@ function h(tag, props) {
 }
 function hex(n) { return Array.from(crypto.getRandomValues(new Uint8Array(n)), function (x) { return x.toString(16).padStart(2, '0'); }).join(''); }
 function whoAmI() { var w = store.get('who'); if (!w) store.set('who', w = hex(16)); return w; }
-function api(action, data) {
-  data = Object.assign({ who: whoAmI(), session: store.get('session') || '', mine: Object.values(store.get('mine') || {}) }, data);
+// 여럿이 몰려 답을 못 받았을 때, 다시 보내도 두 번 저장되지 않는 일만 조금 쉬었다가 다시 보냅니다.
+var AGAIN = /^(board|boards|covers|thumbs|file|background|summary|search|desk|rosters|folio|linkInfo|addCard|react|setStatus|setNote|moveCard)$/, server = 0;
+function call(action, data, url, tries) {
   // text/plain 으로 보내야 앱스 스크립트가 받을 수 있습니다(사전 확인 요청을 지원하지 않음).
-  return fetch(CONFIG.scriptUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, data: data }) })
+  return fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, data: data }) })
+    .then(function (r) { if (!r.ok) throw 0; return r.json(); })
+    .catch(function () { throw new Error('저장소에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.'); })
+    .then(function (r) {
+      if (r.v && url === STORAGE) server = r.v;
+      if (r.ok) return r.data;
+      var e = new Error(r.error === '알 수 없는 요청입니다.' ? '저장소 코드가 예전 것입니다. 앱스 스크립트에 새 코드를 붙여 넣고 새 버전으로 배포해 주세요.' : r.error); e.code = r.code; e.said = true; throw e;
+    }).catch(function (e) {
+      if ((e.said && e.code !== 'busy') || tries < 2 || navigator.onLine === false) throw e;
+      return new Promise(function (ok) { setTimeout(ok, 700 * Math.pow(2, 4 - tries) + Math.random() * 900); }).then(function () { return call(action, data, url, tries - 1); });
+    });
+}
+function api(action, data) {
+  data = Object.assign({ me: myCode() || undefined, who: whoAmI(), session: store.get('session') || '', mine: Object.values(store.get('mine') || {}) }, data);
+  return call(action, data, STORAGE, AGAIN.test(action) || (action === 'addComment' && version() >= 8) ? 4 : 1);
+}
+function OLD() { return fetch(CONFIG.scriptUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, data: data }) })
     .then(function (r) { if (!r.ok) throw 0; return r.json(); })
     .catch(function () { throw new Error('저장소에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.'); })
     .then(function (r) {
@@ -45,8 +66,8 @@ function show() { app.replaceChildren.apply(app, arguments); }
 function today() { var d = new Date(); return iso(d.getFullYear(), d.getMonth(), d.getDate()); }
 function iso(y, m, d) { return y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0'); }
 function dateText(s) { var p = s.split('-'); return Number(p[0]) + '년 ' + Number(p[1]) + '월 ' + Number(p[2]) + '일'; }
-function shareUrl(id) { return location.origin + location.pathname + '?b=' + id; }
-function boardId() { var b = new URLSearchParams(location.search).get('b') || ''; return /^b[0-9a-f]{32}$/.test(b) ? b : ''; }
+function shareUrl(id) { return location.origin + route({ b: id }); }
+function boardId() { var b = param('b'); return /^b[0-9a-f]{32}$/.test(b) ? b : ''; }
 function dialog(color, build) {
   var from = document.activeElement, d = h('dialog', { style: '--c:' + color }), box = h('div', { class: 'sheet' });
   d.append(box); document.body.append(d);
@@ -155,13 +176,15 @@ function pop(btn, items) {
 /* 이동 */
 function go(b, replace) {
   clearPaper();
-  state.b = b; state.board = null; state.cards = []; state.known = null; state.tag = state.q = ''; state.news = false; state.month = null;
-  if (!replace) history.pushState(null, '', location.pathname + (b ? '?b=' + b : ''));
+  state.b = b; state.board = null; state.cards = []; state.known = null; state.tag = state.q = ''; state.news = state.my = false; state.month = null; state.me = null; state.desk = replace && !!param('desk');
+  if (!replace) history.pushState(null, '', route({ b: b }));
   open();
 }
 function open() {
   visit++;
+  if (new URLSearchParams(location.search).has('start')) return startPage();
   if (state.b) return openBoard();
+  if (state.desk) return openDesk();
   document.title = '조각보'; store.get('session') ? openHome() : gate();
 }
 function loading(text) { show(h('p', { role: 'status', text: text })); }
@@ -172,13 +195,15 @@ function failed(e) {
 }
 function gate() {
   wallpaper(null);
-  var err = errorLine(), slot = h('div', { class: 'google' }), note = h('p', { role: 'status', text: '구글 로그인을 불러오는 중입니다.' });
+  var pupil = h('p', { hidden: true }, h('button', { class: 'btn', text: '학생 코드로 들어가기', onclick: desk })), err = errorLine(), slot = h('div', { class: 'google' }), note = h('p', { role: 'status', text: '구글 로그인을 불러오는 중입니다.' });
   show(h('div', { class: 'gate' }, h('h1', { class: 'brand', text: '조각보' }), h('p', { text: '글과 사진을 천 조각처럼 이어 붙이는 보드입니다. 보드 링크를 받으셨다면 로그인 없이 그 링크로 바로 들어오세요.' }),
-    h('h2', { text: '관리자 로그인' }), note, slot, err));
+    pupil, h('h2', { text: '관리자 로그인' }), note, slot, err));
+  api('hello').then(function () { pupil.hidden = false; }, function () {});
   if (!CONFIG.clientId || !CONFIG.scriptUrl) { note.textContent = '아직 설정이 끝나지 않았습니다. README의 설치 순서를 따라 주세요.'; return; }
-  googleReady().then(function () {
+  // 다른 저장소에 로그인하기 전에, 우리 저장소가 남의 로그인 표를 걸러 낼 수 있는지 먼저 확인합니다.
+  (HOST ? call('hello', {}, CONFIG.scriptUrl, 2).catch(function () { throw new Error('동료 저장소 로그인은 아직 준비 중입니다. 이 주소를 보내 준 선생님께 알려 주세요.'); }) : Promise.resolve()).then(googleReady).then(function () {
     if (!slot.isConnected) return;
-    google.accounts.id.initialize({ client_id: CONFIG.clientId, auto_select: false, callback: function (r) {
+    google.accounts.id.initialize({ client_id: CONFIG.clientId, auto_select: false, nonce: 'jgb.' + ((/\/s\/([\w-]+)\/exec$/.exec(STORAGE) || [])[1] || 'local'), callback: function (r) {
       note.textContent = '관리자인지 확인하는 중입니다.'; err.textContent = '';
       api('login', { credential: r.credential }).then(function (d) { store.set('session', d.session); store.set('email', d.email); open(); }, function (e) { note.textContent = ''; err.textContent = e.message; });
     } });
@@ -257,7 +282,8 @@ function home(list) {
   }
   show(h('header', { class: 'top' }, h('div', { class: 'name' }, h('h1', { class: 'brand', text: '조각보' }), h('p', { class: 'desc', text: (store.get('email') || '') + ' 계정으로 관리하는 중입니다.' })),
     h('div', { class: 'acts' }, h('button', { class: 'btn main', text: '보드 만들기', onclick: function () { editBoard(); } }),
-      menu([['저장 위치', storage], ['AI 설정', aiSetup], ['글자 크기', textSize], installed() ? null : ['홈 화면에 추가', install], ['로그아웃', logout]]))),
+      menu([['사용 방법', guide], version() >= 8 ? ['학생 명단', rosters] : null, version() >= 8 && !HOST ? ['동료 선생님께 나누기', friend] : null, ['저장 위치', storage], ['AI 설정', aiSetup], ['글자 크기', textSize], installed() ? null : ['홈 화면에 추가', install], ['로그아웃', logout]]))),
+    version() && version() < 8 ? h('div', { class: 'notice' }, h('span', { text: '저장소 코드를 새것으로 바꾸면 빠른 새 글 표시, 수업 활동 틀, 학생 명단, 피드백이 켜집니다.' }), h('button', { class: 'btn', text: '바꾸는 방법', onclick: function () { help('update'); } })) : tip('home', '조각보가 처음이신가요? 보드를 만들고 학생과 나누는 방법을 짧게 정리했습니다.', '사용 방법', guide),
     h('div', { class: 'tools' }, search), area);
   boards();
   var want = list.filter(function (b) { return b.cover; }).map(function (b) { return b.id; });
@@ -269,7 +295,7 @@ function home(list) {
 function storage() {
   dialog('#9DBB97', function (box, close) {
     var where = h('p', { role: 'status', text: '저장 위치를 확인하는 중입니다.' }), link = h('input', { type: 'text', placeholder: 'https://drive.google.com/drive/folders/...', maxlength: 300, required: true }), err = errorLine(), save = h('button', { class: 'btn main', text: '옮기기' });
-    function tell(s) { where.replaceChildren('지금은 ' + (s.parent ? '"' + s.parent + '" 안의 ' : '') + '"' + s.name + '" 폴더에 저장합니다. ', h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer', text: '드라이브에서 열기' })); }
+    function tell(s) { where.replaceChildren('지금은 ' + (s.parent ? '"' + s.parent + '" 안의 ' : '') + '"' + s.name + '" 폴더에 저장합니다. ', h('a', { href: safe(s.url), target: '_blank', rel: 'noopener noreferrer', text: '드라이브에서 열기' })); }
     api('storage').then(tell, function (e) { where.textContent = ''; err.textContent = e.message; });
     box.append(h('h2', { text: '저장 위치' }), where, h('p', { text: '보드를 만들 때마다 이 안에 보드 이름으로 폴더가 생기고, 글과 첨부 파일이 그 폴더에 따로 모입니다.' }),
       h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
@@ -288,15 +314,26 @@ function editBoard(b) {
       return h('label', { class: 'check' }, h('input', { type: 'radio', name: 'access', value: k, checked: k === (b ? b.access : 'private') }), ACCESS[k]); }));
     var mod = h('input', { type: 'checkbox', checked: b ? b.moderate : true }), save = h('button', { class: 'btn main', text: b ? '저장하기' : '보드 만들기' });
     var old = b && b.react === undefined, react = h('input', { type: 'checkbox', checked: b ? b.react : true }), comments = h('input', { type: 'checkbox', checked: b ? b.comments : false });
-    box.append(h('h2', { text: b ? '보드 설정' : '새 보드' }), h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
+    var full = version() >= 8, kit = full && !b ? kitPicker(function (k) {
+      if (!k) return;
+      if (!title.value || KITS.some(function (x) { return x.name === title.value; })) title.value = k.name;
+      access.querySelector('[value=post]').checked = true; mod.checked = !!k.moderate; react.checked = true; comments.checked = !k.moderate; rubric.value = (k.rubric || []).join(', ');
+    }) : null, rubric = full ? h('input', { value: ((b && b.rubric) || []).join(', '), maxlength: 160, placeholder: '예: 내용, 표현, 협동' }) : null, group = full ? h('select', {}, h('option', { value: '', text: '쓰지 않음 (누구나 이름을 적고 올리기)' }), b && b.roster ? h('option', { value: b.roster, text: '지금 연결한 명단' }) : null) : null;
+    if (group) {
+      group.value = (b && b.roster) || '';
+      api('rosters').then(function (all) { var now = group.value; group.replaceChildren.apply(group, [group.firstChild].concat(all.map(function (r) { return h('option', { value: r.id, text: r.name + ' (' + r.people.length + '명)' }); }))); group.value = now; }, function () {});
+    }
+    box.append(full ? head(b ? '보드 설정' : '새 보드', b ? 'review' : 'start') : h('h2', { text: b ? '보드 설정' : '새 보드' }), h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
       e.preventDefault();
       busy(save, err, '저장하는 중', function () {
-        return api('saveBoard', { board: { id: b && b.id, title: title.value, desc: desc.value, access: access.querySelector(':checked').value, moderate: mod.checked, react: old ? undefined : react.checked, comments: old ? undefined : comments.checked } })
+        return api('saveBoard', { board: { id: b && b.id, title: title.value, desc: desc.value, access: access.querySelector(':checked').value, roster: group ? group.value : undefined, rubric: rubric ? rubric.value.split(',') : undefined, sessions: kit && kit.get() ? kit.get().list.map(function (s) { return { name: s[0], guide: s[1] }; }) : undefined, look: kit && kit.get() ? { bg: kit.get().bg } : undefined, moderate: mod.checked, react: old ? undefined : react.checked, comments: old ? undefined : comments.checked } })
           .then(function (n) { close(); if (b) { state.board = n; board(); toast('저장했습니다'); } else go(n.id); });
       });
-    } }, h('label', {}, '보드 이름', title), h('label', {}, '소개', desc), access,
+    } }, kit ? kit.el : null, h('label', {}, '보드 이름', title), h('label', {}, '소개', desc), access,
+      group ? h('label', {}, h('span', { class: 'with' }, '학생 명단', ask('roster')), group, h('small', { text: '명단을 고르면 코드로 들어온 학생만 글과 댓글을 올립니다.' })) : null,
       h('label', { class: 'check' }, mod, h('span', {}, '확인한 뒤 공개하기', h('br'), h('small', { text: '다른 사람이 올린 조각은 관리자가 공개할 때까지 관리자와 올린 사람에게만 보입니다. 댓글도 같습니다.' }))),
       old ? null : h('fieldset', {}, h('legend', { text: '반응 남기기' }), h('label', { class: 'check' }, react, '공감 받기'), h('label', { class: 'check' }, comments, h('span', {}, '댓글 받기', h('br'), h('small', { text: '"링크로 보고 올리기" 보드에서 쓸 수 있습니다.' })))),
+      rubric ? h('label', {}, h('span', { class: 'with' }, '평가 기준', ask('note')), rubric, h('small', { text: '쉼표로 나누어 5개까지 적습니다. 비워 두어도 됩니다.' })) : null,
       err, h('div', { class: 'acts' }, save, h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close }),
         b && h('button', { type: 'button', class: 'btn warn', text: '보드 지우기', onclick: function () {
           confirmBox('"' + b.title + '" 보드를 지울까요?', '모든 조각이 화면에서 사라집니다. 올린 파일은 드라이브 휴지통에서 30일 동안 되살릴 수 있습니다.', '보드 지우기', function () { return api('deleteBoard', { b: b.id }).then(function () { seen = {}; close(); go(''); }); });
@@ -314,24 +351,41 @@ function openBoard() {
 }
 function take(d) {
   if (!state.board) { var v = store.get('view.' + d.board.id); state.view = v === 'flow' || v === 'cal' ? v : 'cols'; }
+  if (d.lost && myCode()) { setCode(''); toast('코드가 바뀌었습니다. 선생님께 새 코드를 받아 주세요.'); }
+  state.rev = d.rev || ''; state.me = d.me || null;
   state.board = d.board; state.owner = d.owner; seen[d.board.id] = d;
   state.cards = d.cards.concat(outbox.filter(function (g) { return g.board === d.board.id; })); // 오래된 순서, 올리는 중인 글은 맨 뒤
   state.cards.forEach(function (c, i) { c.n = i; });
   remember(d.board.id, d.cards);
 }
-function refresh() {
+function refresh(force) {
   var me = visit, sent = outbox.length;
   return api('board', { b: state.b }).then(function (d) {
     // 저장이 덜 끝났거나 글을 끄는 중에 받은 내용은 옛것일 수 있어 쓰지 않습니다.
     if (me !== visit || ops || state.hold || sent !== outbox.length) return;
-    var before = JSON.stringify([state.board, state.cards]);
+    var before = JSON.stringify([state.board, state.cards, state.me]);
     take(d);
-    if (JSON.stringify([state.board, state.cards]) !== before) board();
+    if (force || JSON.stringify([state.board, state.cards, state.me]) !== before) board();
   });
 }
-setInterval(function () {
-  if (state.b && state.board && !ops && !state.hold && !document.hidden && !document.querySelector('dialog[open]') && document.activeElement.type !== 'search' && !document.activeElement.closest('.quick')) refresh().catch(function () {});
-}, 25000);
+// 새 저장소에는 '바뀌었나요?'만 짧게 자주 묻고, 바뀌었을 때만 보드를 다시 받습니다. 한꺼번에 몰리지 않게 조금씩 어긋나게 받습니다.
+var pulse, quiet = 0;
+function beat(soon) { clearTimeout(pulse); pulse = setTimeout(look, soon ? 300 : state.rev ? (quiet > 60 ? 12000 : 4000) + Math.random() * 1500 : 12000 + Math.random() * 3000); }
+function look() {
+  var me = visit, was = state.rev;
+  if (!idle()) return beat();
+  (was ? call('pulse', { k: state.board.beat }, STORAGE, 1).then(function (now) {
+    if (now === was) { quiet++; return; }
+    quiet = 0;
+    return new Promise(function (ok) { setTimeout(ok, Math.random() * 1200); }).then(function () { if (me === visit && idle()) return refresh(); });
+  }) : refresh()).catch(function () { quiet++; }).then(function () { beat(); });
+}
+document.addEventListener('visibilitychange', function () { if (!document.hidden) { quiet = 0; beat(true); } });
+addEventListener('pointerdown', function () { quiet = 0; }, { passive: true });
+beat();
+function idle() {
+  return !!(state.b && state.board && !ops && !state.hold && !document.hidden && !document.querySelector('dialog[open]') && document.activeElement.type !== 'search' && !document.activeElement.closest('.quick'));
+}
 
 function board() {
   var b = state.board, wait = state.cards.reduce(function (n, c) { return n + (c.sending ? 0 : (c.status === 'pending' ? 1 : 0) + (c.comments || []).filter(function (m) { return m.status === 'pending'; }).length); }, 0), area = h('div'), tags = {}, fresh = state.cards.filter(isNew).length;
@@ -343,10 +397,12 @@ function board() {
   var kept = spots();
   var hot = document.activeElement, spot = hot && hot.closest('.quick') && { id: hot.closest('.piece').dataset.id, name: hot.name, at: hot.selectionStart };
   wallpaper(b);
-  show(h('header', { class: 'top' }, state.owner ? tool('back', '모든 보드 보기', function () { go(''); }) : null, h('div', { class: 'name' }, h('h1', { text: b.title }), b.desc ? h('p', { class: 'desc', text: b.desc }) : null),
-      h('div', { class: 'acts' }, tool('play', '발표하기', function () { present(); }), state.owner ? tool('share', '링크 나누기', share) : null, state.owner && version() >= 6 ? tool('brush', '꾸미기', decorate) : null,
-        menu((state.owner ? [['AI 요약', summary], ['PDF로 저장', exportPdf], modern() ? ['지운 조각', trash] : null, version() >= 5 ? ['보드 복사하기', copyBoard] : null, version() >= 5 ? [b.pinned ? '고정 풀기' : '첫 화면에 고정', pin] : null, ['보드 설정', function () { editBoard(state.board); }]] : [])
-          .concat([['글자 크기', textSize], installed() ? null : ['홈 화면에 추가', install]])))),
+  show(h('header', { class: 'top' }, state.owner ? tool('back', '모든 보드 보기', function () { go(''); }) : state.me ? tool('back', '우리 반 보드', function () { desk(); }) : null, h('div', { class: 'name' }, h('h1', { text: b.title }), b.desc ? h('p', { class: 'desc', text: b.desc }) : null),
+      h('div', { class: 'acts' }, state.me ? h('button', { class: 'btn', text: state.me.label, 'aria-label': state.me.label + ', 내 메뉴 열기', onclick: meMenu }) : null, tool('play', '발표하기', function () { present(); }), state.owner ? tool('share', '링크 나누기', share) : null, state.owner && version() >= 6 ? tool('brush', '꾸미기', decorate) : null,
+        menu((state.owner ? [b.people ? ['우리 반 현황', progress] : null, ['AI 요약', summary], ['PDF로 저장', exportPdf], modern() ? ['지운 조각', trash] : null, version() >= 5 ? ['보드 복사하기', copyBoard] : null, version() >= 5 ? [b.pinned ? '고정 풀기' : '첫 화면에 고정', pin] : null, ['보드 설정', function () { editBoard(state.board); }]] : [])
+          .concat([['사용 방법', guide], ['글자 크기', textSize], installed() ? null : ['홈 화면에 추가', install]])))),
+    needMe() && b.access === 'post' ? h('div', { class: 'notice' }, h('span', { text: '우리 반 학생은 내 코드로 들어온 뒤 글을 올립니다.' }), h('button', { class: 'btn', text: '내 코드로 들어가기', onclick: function () { joinBox(); } })) : !state.owner && canPost() ? tip('post', '세션 이름 아래의 + 를 누르면 글, 사진, 링크를 올릴 수 있습니다.', '사용 방법', guide) : '',
+    state.my ? h('div', { class: 'notice news' }, h('span', { text: '내가 쓴 글만 보는 중입니다.' }), h('button', { class: 'btn', text: '모두 보기', onclick: function () { state.my = false; board(); } })) : '',
     wait && state.owner ? h('div', { class: 'notice' }, h('span', { text: '확인을 기다리는 글과 댓글이 ' + wait + '개 있습니다.' }), h('button', { class: 'btn', text: '모아서 확인하기', onclick: review })) : '',
     fresh ? h('div', { class: 'notice news' }, h('span', { text: '새 글이 ' + fresh + '개 있습니다.' }), h('div', { class: 'acts' }, h('button', { class: 'btn', text: state.news ? '모두 보기' : '새 글만 보기', onclick: function () { state.news = !state.news; board(); } }), h('button', { class: 'btn', text: '읽음으로 표시', onclick: readAll }))) : '',
     h('div', { class: 'tools' }, h('div', { class: 'views', role: 'group', 'aria-label': '보는 방법' }, [['cols', '세션'], ['flow', '흐름'], ['cal', '달력']].map(function (v) {
@@ -364,8 +420,8 @@ function board() {
 function picked() {
   var q = state.q.trim().toLowerCase();
   return state.cards.filter(function (c) {
-    return (!state.tag || c.tags.indexOf(state.tag) >= 0) && (!state.news || isNew(c)) &&
-      (!q || [c.title, c.body, c.name, c.link].concat(c.tags.map(function (t) { return '#' + t; })).join('\n').toLowerCase().indexOf(q) >= 0);
+    return (!state.tag || c.tags.indexOf(state.tag) >= 0) && (!state.news || isNew(c)) && (!state.my || c.mine) &&
+      (!q || [c.title, c.body, nameOf(c), c.link].concat(c.tags.map(function (t) { return '#' + t; })).join('\n').toLowerCase().indexOf(q) >= 0);
   });
 }
 function draw(area) {
@@ -379,9 +435,10 @@ function draw(area) {
 }
 function hasThumb(c) { return c.files.some(function (f) { return f.thumb; }) || !!(c.preview && c.preview.pic); }
 function hasPic(c) { return !!youtube(c.link) || hasThumb(c); }
+function safe(u) { return /^https?:\/\//i.test(u) ? u : null; }
 function hostOf(link) { try { return new URL(link).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
 function titleOf(c) { return c.title || c.body.split('\n')[0].slice(0, 60) || (c.files[0] && c.files[0].name.replace(/^(목소리 .*)\.\w+$/, '$1')) || (c.preview && c.preview.title) || c.link || '조각'; }
-function byline(c) { return [c.name || (c.byOwner ? '관리자' : '이름 없음')].concat(c.tags.map(function (t) { return '#' + t; })).join(' '); }
+function byline(c, open) { return [open ? c.name || (c.byOwner ? '관리자' : '이름 없음') : nameOf(c)].concat(c.tags.map(function (t) { return '#' + t; })).join(' '); }
 function extras(c) { var n = c.files.length; return [n > 1 || (n && !hasPic(c)) ? '첨부 ' + n + '개' : '', reactions(c)].filter(Boolean).join(', '); }
 function pic(c) {
   var y = youtube(c.link), el = h('span', { class: 'pic', 'data-pic': c.id }), src = thumbs[c.id] || (y && 'https://i.ytimg.com/vi/' + y + '/hqdefault.jpg');
@@ -406,24 +463,25 @@ function caption(c) { var w = shown(c), t = w.file ? (w.mark ? w.file.name.repla
 function piece(c) {
   var fresh = state.fresh === c.id, live = !c.sending && c.likes !== undefined && (c.status !== 'pending' || state.owner), b = state.board;
   if (fresh) state.fresh = '';
-  var talks = live ? c.comments : [], can = live && b.comments && canPost();
+  var talks = live ? c.comments : [], can = live && b.comments && canPost() && !needMe();
   return h('article', { 'data-id': c.id, class: 'piece' + (c.status === 'pending' ? ' wait' : '') + (fresh ? ' new' : ''), style: paint(c) },
     h('button', { class: 'face', onclick: function () { openCard(c); } }, badges(c), h('strong', { text: titleOf(c) }), c.title && c.body ? h('span', { class: 'txt', text: c.body }) : !c.title && c.body !== titleOf(c) && c.body ? h('span', { class: 'txt', text: c.body.slice(titleOf(c).length).trim() }) : null,
       hasPic(c) ? shot(c) : null, caption(c), strips(c), c.name || c.tags.length ? h('span', { class: 'by', text: byline(c) }) : null),
     live && (b.react || talks.length || can) ? h('div', { class: 'foot' },
       talks.length > 3 ? h('button', { class: 'link', text: '댓글 ' + talks.length + '개 모두 보기', onclick: function () { openCard(c); } }) : null,
-      talks.slice(-3).map(function (m) { return h('p', { class: 'said' }, h('b', { text: m.name || (m.owner ? '관리자' : '이름 없음') }), ' ' + m.text, m.status === 'pending' ? h('span', { class: 'badge', text: '확인 기다림' }) : null); }),
+      talks.slice(-3).map(function (m) { return h('p', { class: 'said' }, h('b', { text: nameOf(m) }), ' ' + m.text, m.status === 'pending' ? h('span', { class: 'badge', text: '확인 기다림' }) : null); }),
       h('div', { class: 'marks' }, can ? quick(c) : null, b.react ? h('button', { class: 'like', 'aria-pressed': String(!!c.liked), 'aria-label': '공감 ' + c.likes, onclick: function () { like(c, repaint); } }, icon('heart'), String(c.likes || '')) : null)) : null);
 }
 function quick(c) {
   var s = says[c.id] || {}, err = errorLine();
-  function keep() { says[c.id] = { text: text.value, who: who.value }; }
+  var key = s.key || hex(12);
+  function keep() { says[c.id] = { text: text.value, who: who.value, key: key }; }
   var text = h('input', { name: 'text', value: s.text || '', maxlength: 200, placeholder: '댓글 쓰기', 'aria-label': '"' + titleOf(c) + '"에 댓글 쓰기', autocomplete: 'off', oninput: keep }), who = h('input', { name: 'who', value: s.who != null ? s.who : store.get('name') || '', maxlength: 20, placeholder: '이름', 'aria-label': '이름', autocomplete: 'nickname', oninput: keep }), go = h('button', { class: 'btn main', text: '달기' });
   var f = h('form', { class: 'quick' + (s.text ? ' on' : ''), onfocusin: function () { f.classList.add('on'); }, onsubmit: function (e) {
     e.preventDefault(); if (go.disabled || !text.value.trim()) return;
-    var b = state.b; store.set('name', who.value.trim());
-    busy(go, err, '다는 중', function () { return api('addComment', { b: b, id: c.id, name: who.value, text: text.value }).then(function (n) { delete says[c.id]; if (state.b !== b) return; repaint(n); if (n.comments.slice(-1)[0].status === 'pending') toast('관리자가 확인하면 모두에게 보입니다.'); }); });
-  } }, h('div', { class: 'ask' }, icon('chat'), text), h('div', { class: 'more2' }, who, go), err);
+    var b = state.b; if (!state.me) store.set('name', who.value.trim());
+    busy(go, err, '다는 중', function () { return api('addComment', { b: b, id: c.id, name: who.value, text: text.value, key: key }).then(function (n) { delete says[c.id]; if (state.b !== b) return; repaint(n); if (n.comments.slice(-1)[0].status === 'pending') toast('관리자가 확인하면 모두에게 보입니다.'); }); });
+  } }, h('div', { class: 'ask' }, icon('chat'), text), h('div', { class: 'more2' }, state.me ? null : who, go), err);
   return f;
 }
 // 카드 하나만 새로 그려 다른 카드의 자리와 쓰던 글을 지킵니다.
@@ -517,22 +575,24 @@ function columns(area, cards) {
 function column(s, cards, can, i, n) {
   return h('section', { class: 'col', 'aria-label': s.name },
     h('header', {}, h('h2', { text: s.name }), s.locked ? h('span', { class: 'badge', text: '마감' }) : null, h('span', { class: 'n', text: cards.length }), s.id && state.owner ? h('button', { class: 'more', 'aria-label': s.name + ' 세션 메뉴', onclick: function (e) { sessionMenu(e.currentTarget, s, i, n); } }, icon('dots')) : null),
+    s.guide ? h('p', { class: 'guide', text: s.guide }) : null,
     can ? h('button', { class: 'plus', 'aria-label': s.name + '에 조각 올리기', onclick: function () { editCard(null, null, s.id); } }, icon('plus')) : null,
     h('div', { class: 'pile', 'data-s': s.id }, cards.map(made)));
 }
 function sessionDone(jump, msg) { return function (b) { state.board = b; if (jump) state.jump = jump; board(); toast(msg); }; }
 function nameSession(s) {
   dialog('#2F5D8A', function (box, close) {
-    var name = h('input', { value: s ? s.name : '', maxlength: 40, required: true, placeholder: '예: 1모둠' }), err = errorLine(), save = h('button', { class: 'btn main', text: s ? '저장하기' : '세션 추가' });
-    box.append(h('h2', { text: s ? '세션 이름 바꾸기' : '새 세션' }), h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
+    var tell = version() >= 8 ? h('textarea', { rows: 3, maxlength: 300, placeholder: '예: 가장 기억에 남는 장면과 그 까닭을 적어 보세요.' }) : null, name = h('input', { value: s ? s.name : '', maxlength: 40, required: true, placeholder: '예: 1모둠' }), err = errorLine(), save = h('button', { class: 'btn main', text: s ? '저장하기' : '세션 추가' });
+    if (tell) tell.value = (s && s.guide) || '';
+    box.append(h('h2', { text: s ? (tell ? '세션 이름과 안내 고치기' : '세션 이름 바꾸기') : '새 세션' }), h('form', { class: 'sheet', style: 'padding:0', onsubmit: function (e) {
       e.preventDefault();
-      busy(save, err, '저장하는 중', function () { return api(s ? 'renameSession' : 'addSession', { b: state.b, id: s && s.id, name: name.value }).then(function (b) { close(); sessionDone(s ? '' : 'end', s ? '저장했습니다' : '세션을 추가했습니다')(b); }); });
-    } }, h('label', {}, '세션 이름', name), err, h('div', { class: 'acts' }, save, h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close }))));
+      busy(save, err, '저장하는 중', function () { return api(s ? 'renameSession' : 'addSession', { b: state.b, id: s && s.id, name: name.value, guide: tell ? tell.value : undefined }).then(function (b) { close(); sessionDone(s ? '' : 'end', s ? '저장했습니다' : '세션을 추가했습니다')(b); }); });
+    } }, h('label', {}, '세션 이름', name), tell ? h('label', {}, '안내 글', tell, h('small', { text: '세션 이름 아래에 늘 보입니다. 비워 두어도 됩니다.' })) : null, err, h('div', { class: 'acts' }, save, h('button', { type: 'button', class: 'btn', text: '닫기', onclick: close }))));
   });
 }
 function sessionMenu(btn, s, i, n) {
   function run(action, data, msg) { return function () { toast('바꾸는 중입니다'); api(action, Object.assign({ b: state.b, id: s.id }, data)).then(sessionDone('', msg), function (e) { toast(e.message); }); }; }
-  pop(btn, [['이름 바꾸기', function () { nameSession(s); }], i > 0 ? ['왼쪽으로 옮기기', run('moveSession', { right: false }, '옮겼습니다')] : null, i < n - 1 ? ['오른쪽으로 옮기기', run('moveSession', { right: true }, '옮겼습니다')] : null,
+  pop(btn, [[version() >= 8 ? '이름과 안내 고치기' : '이름 바꾸기', function () { nameSession(s); }], i > 0 ? ['왼쪽으로 옮기기', run('moveSession', { right: false }, '옮겼습니다')] : null, i < n - 1 ? ['오른쪽으로 옮기기', run('moveSession', { right: true }, '옮겼습니다')] : null,
     modern() ? [s.locked ? '마감 풀기' : '마감하기', run('lockSession', { locked: !s.locked }, s.locked ? '마감을 풀었습니다' : '마감했습니다. 이제 관리자만 올리고 고칠 수 있습니다.')] : null,
     n < 2 ? null : ['세션 지우기', function () { confirmBox('"' + s.name + '" 세션을 지울까요?', '세션 칸만 사라집니다. 안에 있던 조각은 지워지지 않고 "정하지 않음" 칸으로 옮겨집니다.', '세션 지우기', function () { return api('deleteSession', { b: state.b, id: s.id }).then(sessionDone('', '지웠습니다')); }); }]].filter(Boolean));
 }
@@ -606,13 +666,14 @@ function openCard(c, where, list, by) {
     });
     function changed(msg) { return function () { close(); if (where) { open(); toast(msg); return; } return refresh().then(function () { toast(msg); }); }; }
     var can = state.owner || where || (c.mine && state.board.access === 'post' && openTo(c.session)), own = state.owner || where, pub;
-    box.append(h('h2', { text: titleOf(c) }), h('small', { text: [where || sessionName(c.session), c.name || (c.byOwner ? '관리자' : '이름 없음'), dateText(c.date)].filter(Boolean).join(', ') }));
+    box.append(h('h2', { text: titleOf(c) }), h('small', { text: [where || sessionName(c.session), nameOf(c), dateText(c.date)].filter(Boolean).join(', ') }));
     if (c.status === 'pending' && !own) box.append(h('p', { class: 'notice', text: '관리자가 확인하면 모두에게 보입니다.' }));
     if (media.children.length) box.append(media);
     if (c.body) box.append(h('p', { class: 'full', text: c.body }));
-    if (c.link) box.append(h('a', { href: c.link, target: '_blank', rel: 'noopener noreferrer', text: (c.preview && c.preview.title) || c.link }), c.preview && c.preview.title ? h('small', { text: hostOf(c.link) }) : '');
-    if (c.link && !y && c.preview && c.preview.pic && thumbs[c.id] && shown(c).link) media.append(h('a', { href: c.link, target: '_blank', rel: 'noopener noreferrer' }, h('img', { src: thumbs[c.id], alt: titleOf(c) + ' 페이지 열기' }))), box.insertBefore(media, box.children[box.children.length - 2]);
+    if (c.link) box.append(h('a', { href: safe(c.link), target: '_blank', rel: 'noopener noreferrer', text: (c.preview && c.preview.title) || c.link }), c.preview && c.preview.title ? h('small', { text: hostOf(c.link) }) : '');
+    if (c.link && !y && c.preview && c.preview.pic && thumbs[c.id] && shown(c).link) media.append(h('a', { href: safe(c.link), target: '_blank', rel: 'noopener noreferrer' }, h('img', { src: thumbs[c.id], alt: titleOf(c) + ' 페이지 열기' }))), box.insertBefore(media, box.children[box.children.length - 2]);
     if (c.tags.length) box.append(h('p', { text: c.tags.map(function (t) { return '#' + t; }).join(' ') }));
+    if (!where) box.append(feedback(c));
     if (!where && modern()) box.append(talk(c));
     box.append(err, h('div', { class: 'acts' },
       own ? (pub = h('button', { class: 'btn' + (c.status === 'pending' ? ' main' : ''), text: c.status === 'pending' ? '공개하기' : '공개 멈추기', onclick: function () {
@@ -631,7 +692,7 @@ function openCard(c, where, list, by) {
 
 /* 뒤에서 저장하기: 화면을 먼저 바꾸고, 저장은 차례대로 보냅니다. */
 var line = Promise.resolve(), ops = 0, outbox = [];
-function version() { return (state.board || (seen.home && seen.home[0]) || {}).v || 0; }
+function version() { return server || (state.board || (seen.home && seen.home[0]) || {}).v || 0; }
 function modern() { return !!state.board && state.board.react !== undefined; } // 저장소 코드가 새것인지
 function swap(c) {
   state.cards = state.cards.map(function (x) { if (x.id !== c.id) return x; c.n = x.n; return c; });
@@ -649,7 +710,7 @@ addEventListener('beforeunload', function (e) { if (ops || outbox.some(function 
 /* 새 조각은 저장이 끝나기 전에 보드에 먼저 붙입니다. */
 function send(card, items) {
   if (!card.session) card.session = firstOpen();
-  var id = 'tmp' + hex(8), g = { id: id, board: state.b, title: card.title, body: card.body, link: card.link, color: card.color || '', tags: card.tags.filter(Boolean).map(function (t) { return t.replace(/^#+/, ''); }), date: card.date, name: card.name, session: card.session || '', files: [], status: 'open', sending: true, mine: true, byOwner: state.owner, at: new Date().toISOString(), pos: Date.now(), likes: 0, comments: [] };
+  var id = 'tmp' + hex(8), g = { id: id, board: state.b, title: card.title, body: card.body, link: card.link, color: card.color || '', tags: card.tags.filter(Boolean).map(function (t) { return t.replace(/^#+/, ''); }), date: card.date, name: state.me ? state.me.label : card.name, session: card.session || '', files: [], status: 'open', sending: true, mine: true, byOwner: state.owner, at: new Date().toISOString(), pos: Date.now(), likes: 0, comments: [] };
   // 큰 파일이 화면 비교에 섞이지 않게 따로 숨겨 둡니다.
   Object.defineProperty(g, 'card', { value: card }); Object.defineProperty(g, 'items', { value: items });
   card.key = hex(16);
@@ -685,6 +746,7 @@ function openGhost(g) {
 }
 function badges(c) {
   return [isNew(c) ? h('span', { class: 'badge fresh', text: '새 글' }) : null, c.sending ? h('span', { class: 'badge' + (c.failed ? ' bad' : ''), text: c.failed ? '올리지 못함' : '올리는 중' }) : null, c.status === 'pending' ? h('span', { class: 'badge', text: '확인 기다림' }) : null,
+    c.note ? (state.owner ? h('span', { class: 'badge', text: '피드백 남김' }) : h('span', { class: 'badge fresh', text: '선생님 피드백' })) : null,
     c.status !== 'pending' && talkWaits(c) ? h('span', { class: 'badge', text: '댓글 확인 기다림' }) : null];
 }
 function talkWaits(c) { return state.owner && (c.comments || []).some(function (m) { return m.status === 'pending'; }); }
@@ -841,16 +903,17 @@ function talk(c) {
       like(c, function (n) { put(n); root.querySelector('.like').focus(); }, function (m) { err.textContent = m; });
     } }) : null;
     var say = null;
-    if (state.board.comments && live && canPost()) {
+    if (state.board.comments && live && canPost() && needMe()) say = h('p', {}, h('button', { class: 'btn', text: '내 코드로 들어가 댓글 쓰기', onclick: function () { joinBox(); } }));
+    else if (state.board.comments && live && canPost()) {
       var name = h('input', { value: root.who != null ? root.who : store.get('name') || '', maxlength: 20, placeholder: '이름', 'aria-label': '이름', autocomplete: 'nickname', oninput: function () { root.who = name.value; } }), text = h('input', { value: root.text || '', maxlength: 200, placeholder: '댓글 쓰기', 'aria-label': '댓글', required: true, oninput: function () { root.text = text.value; } }), go = h('button', { class: 'btn', text: '달기' });
-      say = h('form', { class: 'say', onsubmit: function (e) {
+      say = h('form', { class: 'say' + (state.me ? ' solo' : ''), onsubmit: function (e) {
         e.preventDefault(); if (go.disabled) return;
-        busy(go, err, '다는 중', function () { store.set('name', name.value.trim()); return api('addComment', { b: b, id: c.id, name: name.value, text: text.value }).then(function (n) { root.text = ''; put(n); root.querySelector('.say input[required]').focus(); }); });
-      } }, name, text, go);
+        busy(go, err, '다는 중', function () { if (!state.me) store.set('name', name.value.trim()); return api('addComment', { b: b, id: c.id, name: name.value, text: text.value, key: root.key = root.key || hex(12) }).then(function (n) { root.text = root.key = ''; put(n); root.querySelector('.say input[required]').focus(); }); });
+      } }, state.me ? null : name, text, go);
     }
     root.replaceChildren.apply(root, [like].concat(c.comments.length ? h('ul', {}, c.comments.map(function (m) {
       function act(action, label) { return function (e) { busy(e.currentTarget, err, label, function () { return api(action, { b: b, id: c.id, comment: m.id }).then(put); }); }; }
-      return h('li', {}, h('div', {}, h('strong', { text: m.name || (m.owner ? '관리자' : '이름 없음') }), m.status === 'pending' ? h('span', { class: 'badge', text: '확인 기다림' }) : null, h('p', { text: m.text })),
+      return h('li', {}, h('div', {}, h('strong', { text: nameOf(m) }), m.status === 'pending' ? h('span', { class: 'badge', text: '확인 기다림' }) : null, h('p', { text: m.text })),
         state.owner && m.status === 'pending' ? h('button', { class: 'link', text: '공개', 'aria-label': '댓글 공개하기', onclick: act('openComment', '여는 중') }) : null, state.owner || m.mine ? h('button', { class: 'link', text: '지우기', 'aria-label': '댓글 지우기', onclick: act('deleteComment', '지우는 중') }) : null);
     })) : null, say, err).filter(Boolean));
   }
@@ -883,7 +946,7 @@ function present(first) {
         else { rest.push(f.name); return; }
         media.append(slot);
       });
-      var words = h('div', { class: 'words', tabindex: '-1' }, h('h2', { text: titleOf(c) }), c.body && (c.title || c.body.trim() !== titleOf(c)) ? h('p', { class: 'full', text: c.body }) : null, h('p', { class: 'by', text: [byline(c), rest.length ? '첨부: ' + rest.join(', ') : ''].filter(Boolean).join(', ') }));
+      var words = h('div', { class: 'words', tabindex: '-1' }, h('h2', { text: titleOf(c) }), c.body && (c.title || c.body.trim() !== titleOf(c)) ? h('p', { class: 'full', text: c.body }) : null, h('p', { class: 'by', text: [byline(c, true), rest.length ? '첨부: ' + rest.join(', ') : ''].filter(Boolean).join(', ') }));
       d.setAttribute('style', '--c:' + k);
       body.className = 'show' + (media.children.length ? '' : ' plain') + (media.children.length > 1 ? ' many' : '');
       body.replaceChildren.apply(body, media.children.length ? [media, words] : [words]);
@@ -1054,6 +1117,7 @@ var drafts = {
 
 /* 조각 올리기 */
 function editCard(c, where, into, given, again) {
+  if (!c && needMe()) return joinBox(function () { editCard(c, where, into, given, again); });
   dialog('#EDCB72', function (box, close, d) {
     d.classList.add('write');
     var key = c ? c.id : state.b, base = c || (again && again.card) || null, draft = again ? null : drafts.get(key), was = draft || base, items = [], touched = false, sent = false, list = where ? [] : sessionsOf(), files5 = !c || version() >= 5;
@@ -1123,13 +1187,13 @@ function editCard(c, where, into, given, again) {
           close(); if (where) open(); else return refresh().then(function () { toast('저장했습니다'); });
         });
       });
-      store.set('name', card.name); if (!pick) delete card.session;
+      if (!state.me) store.set('name', card.name); if (!pick) delete card.session;
       sent = true; drafts.set(key, null); delete draftFiles[key];
       var out = items; close(); send(card, out);
     } }, h('div', { class: 'bar' }, h('button', { type: 'button', class: 'more', 'aria-label': '닫기', onclick: close }, icon('x')), pick || h('h2', { text: c ? '조각 고치기' : '새 조각' }), save), title,
       h('div', { class: 'photo' }, h('div', { class: 'tiles' }, files5 ? h('label', { class: 'tile' }, icon('image'), '사진, 파일', files) : null, files5 && matchMedia('(pointer:coarse)').matches ? h('label', { class: 'tile' }, icon('camera'), '사진 찍기', cam) : null,
         h('button', { type: 'button', class: 'tile', onclick: function () { linkRow.hidden = false; link.focus(); } }, icon('link'), '링크'), files5 ? mic.el : null), shelf),
-      err, linkRow, body, hue, h('label', {}, '이름', name), extra));
+      err, linkRow, body, hue, c && c.pid ? null : state.me ? h('small', { text: state.me.label + ' 이름으로 올립니다.' }) : h('label', {}, '이름', name), extra));
     if (files5) takeFiles = add;
     d.addEventListener('close', function () {
       takeFiles = null; mic.stop(); keepDraft();
@@ -1261,8 +1325,8 @@ function exportPdf() {
 }
 function paper(o, tell, stopped) {
   clearPaper();
-  var b = state.board, list = sessionsOf(), jobs = [], done = 0, missed = 0;
-  var cards = state.cards.filter(function (c) { return (o.wait || c.status !== 'pending') && (!o.only || c.session === o.only); });
+  var b = o.book || state.board, list = o.parts ? [] : sessionsOf(), jobs = [], done = 0, missed = 0;
+  var cards = o.cards || state.cards.filter(function (c) { return (o.wait || c.status !== 'pending') && (!o.only || c.session === o.only); });
   if (!cards.length) return Promise.reject(new Error('저장할 조각이 없습니다.'));
   function one(c) {
     var pics = h('div', { class: 'pics' }), rest = [];
@@ -1271,12 +1335,12 @@ function paper(o, tell, stopped) {
       if (o.photos) jobs.push(function () { return fileBlob(c, n).then(function (r) { paperUrls.push(r.url); var i = h('img', { src: r.url, alt: f.name }); return i.decode().then(function () { pics.append(i); }); }); });
       else rest.push(f.name);
     });
-    return h('article', {}, h('h3', { text: titleOf(c) }), c.body && (c.title || c.body.trim() !== titleOf(c)) ? h('p', { class: 'full', text: c.body }) : null, pics,
+    return h('article', {}, h('h3', { text: titleOf(c) }), c.body && (c.title || c.body.trim() !== titleOf(c)) ? h('p', { class: 'full', text: c.body }) : null, pics, o.notes ? noteView(c.note) : null,
       c.link ? h('p', { class: 'meta', text: c.link }) : null, rest.length ? h('p', { class: 'meta', text: '첨부: ' + rest.join(', ') }) : null,
       h('p', { class: 'meta', text: [o.names ? c.name || (c.byOwner ? '관리자' : '이름 없음') : '', dateText(c.date), c.tags.map(function (t) { return '#' + t; }).join(' '), c.status === 'pending' ? '확인 기다림' : ''].filter(Boolean).join(', ') }));
   }
-  var parts = list.length ? list.concat({ id: '', name: '정하지 않음' }).map(function (s) {
-    return { name: s.name, cards: cards.filter(function (c) { return s.id ? c.session === s.id : !sessionName(c.session); }) }; }).filter(function (p) { return p.cards.length; }) : [{ name: '', cards: cards }];
+  var parts = o.parts || (list.length ? list.concat({ id: '', name: '정하지 않음' }).map(function (s) {
+    return { name: s.name, cards: cards.filter(function (c) { return s.id ? c.session === s.id : !sessionName(c.session); }) }; }).filter(function (p) { return p.cards.length; }) : [{ name: '', cards: cards }]);
   var root = h('div', { class: 'paper' }, h('header', {}, h('h1', { text: b.title }), b.desc ? h('p', { class: 'full', text: b.desc }) : null, h('p', { class: 'meta', text: dateText(today()) + ' 저장, 조각 ' + cards.length + '개' })),
     o.ai ? h('section', { class: 'ai' }, h('h2', { text: 'AI 요약' }), rich(o.ai.text), h('p', { class: 'meta', text: summaryNote(o.ai) + ' AI가 쓴 글이라 틀릴 수 있습니다.' })) : null,
     parts.map(function (p) { return h('section', {}, p.name ? h('h2', { text: p.name }) : null, p.cards.map(one)); }));
@@ -1307,6 +1371,12 @@ function share() {
   });
 }
 
-addEventListener('popstate', function () { document.querySelectorAll('dialog').forEach(function (d) { d.close(); }); go(boardId(), true); });
+/*CLASS*/
+var spot = param('s');
+addEventListener('popstate', function () {
+  if (param('s') !== spot) return location.reload();
+  document.querySelectorAll('dialog').forEach(function (d) { d.close(); }); go(boardId(), true); });
+readHash();
+addEventListener('hashchange', function () { if (/^#me=/.test(location.hash)) { readHash(); seen = {}; open(); } });
 open();
 })();

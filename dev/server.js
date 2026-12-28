@@ -7,13 +7,13 @@ m.web['https://example.com/book'] = { body: '<title>수학 수업 이야기 | �
 m.web['https://example.com/cover.png'] = { type: 'image/png', body: require('fs').readFileSync(__dirname + '/../src/icon-512.png').toString('base64') };
 const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json', webmanifest: 'application/manifest+json', png: 'image/png', mjs: 'text/javascript', bcmap: 'application/octet-stream' };
 const who = [...mock.ADMINS, 'stranger@gmail.com'];
-const fake = `window.google={accounts:{id:{initialize:o=>window.__cb=o.callback,disableAutoSelect(){},renderButton(el){for(const e of ${JSON.stringify(who)}){const b=document.createElement('button');b.className='btn';b.style.cssText='display:block;margin-bottom:8px';b.textContent='연습 로그인: '+e;b.onclick=async()=>__cb({credential:await(await fetch('/dev-token?email='+encodeURIComponent(e))).text()});el.append(b)}}}}}`;
+const fake = `window.google={accounts:{id:{initialize:o=>{window.__cb=o.callback;window.__nonce=o.nonce},disableAutoSelect(){},renderButton(el){for(const e of ${JSON.stringify(who)}){const b=document.createElement('button');b.className='btn';b.style.cssText='display:block;margin-bottom:8px';b.textContent='연습 로그인: '+e;b.onclick=async()=>__cb({credential:await(await fetch('/dev-token?nonce='+encodeURIComponent(__nonce)+'&email='+encodeURIComponent(e))).text()});el.append(b)}}}}}`;
 http.createServer((q, s) => {
   const u = new URL(q.url, 'http://x'), send = (body, ext, code = 200) => { s.writeHead(code, { 'content-type': (types[ext] || 'text/plain') + '; charset=utf-8' }); s.end(body); };
   const site = build.site({ scriptUrl: '/rpc', clientId: mock.CLIENT });
   if (q.method === 'POST' && u.pathname === '/rpc') { const c = []; q.on('data', x => c.push(x)); return q.on('end', () => send(m.ctx.doPost({ postData: { contents: Buffer.concat(c).toString() } }).text, 'json')); }
   if (u.pathname === '/dev-gsi.js') return send(fake, 'js');
-  if (u.pathname === '/dev-token') return send(mock.token({ email: u.searchParams.get('email') }), 'html');
+  if (u.pathname === '/dev-token') return send(mock.token({ email: u.searchParams.get('email'), nonce: u.searchParams.get('nonce') || 'jgb.local' }), 'html');
   const f = u.pathname === BASE ? 'index.html' : u.pathname.startsWith(BASE) ? u.pathname.slice(BASE.length) : '';
   if (!Object.hasOwn(site, f)) return send('없는 주소입니다', 'html', 404);
   send(f === 'app.js' ? site[f].replace('https://accounts.google.com/gsi/client', '/dev-gsi.js') : site[f], f.split('.').pop());

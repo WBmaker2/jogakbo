@@ -4,7 +4,8 @@
     "public": "site",
     "ignore": [
       "firebase.json",
-      "**/.*"
+      "**/.*",
+      "**/.*/**"
     ],
     "headers": [
       {

@@ -1,5 +1,5 @@
 // 구글 서비스를 흉내 내어 Code.gs 를 내 컴퓨터에서 실행합니다. 실제 드라이브에는 닿지 않습니다.
-const vm = require('vm'), crypto = require('crypto');
+const vm = require('vm'), crypto = require('crypto'), zlib = require('zlib');
 const build = require('./build');
 // 구글 대신 쓰는 연습용 서명 열쇠
 const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }), other = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -7,7 +7,7 @@ const ADMINS = ['admin@gmail.com', 'teacher@school-a.example', 'teacher@school-b
 const CLIENT = 'dev-client.apps.googleusercontent.com', b64 = x => Buffer.from(x).toString('base64url');
 function token(claims, o = {}) {
   const now = Math.floor(Date.now() / 1000), email = claims.email || '', hd = email.endsWith('@gmail.com') ? {} : { hd: email.split('@')[1] };
-  const t = b64(JSON.stringify({ alg: 'RS256', kid: 'dev', ...o.head })) + '.' + b64(JSON.stringify({ iss: 'https://accounts.google.com', aud: CLIENT, iat: now, exp: now + 3600, email_verified: true, ...hd, ...claims }));
+  const t = b64(JSON.stringify({ alg: 'RS256', kid: 'dev', ...o.head })) + '.' + b64(JSON.stringify({ iss: 'https://accounts.google.com', aud: CLIENT, iat: now, exp: now + 3600, email_verified: true, nonce: 'jgb.local', ...hd, ...claims }));
   return t + '.' + crypto.sign('sha256', Buffer.from(t), (o.forged ? other : pair).privateKey).toString('base64url');
 }
 module.exports = function (config = {}) {
@@ -35,10 +35,10 @@ module.exports = function (config = {}) {
       const ss = { getId: () => f.id, getSheets: () => list, insertSheet: v => { const s = sheet(v); list.push(s); return s; }, getSheetByName: v => list.find(s => s.getName() === v) };
       sheets.set(f.id, ss); return ss; }, openById: id => sheets.get(id), flush() {} },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, getProperties: () => ({ ...props }), deleteProperty: k => { delete props[k]; } }) },
-    CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { cache[k] = v; } }) },
+    CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { if (String(v).length > 1e5) throw new Error('cache too big'); cache[k] = v; }, getAll: ks => Object.fromEntries(ks.filter(k => k in cache).map(k => [k, cache[k]])), putAll: o => Object.assign(cache, o) }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
-    Utilities: { getUuid: () => crypto.randomUUID(), base64Encode: b => Buffer.from(b).toString('base64'), base64Decode: s => Buffer.from(s, 'base64'),
-      newBlob: blob, base64DecodeWebSafe: s => Buffer.from(s, 'base64url'), DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
+    Utilities: { getUuid: () => crypto.randomUUID(), base64Encode: b => Buffer.from(b).toString('base64'), base64Decode: s => Buffer.from(s, 'base64'), gzip: b => blob(zlib.gzipSync(b.getBytes())), ungzip: b => blob(zlib.gunzipSync(b.getBytes())),
+      newBlob: (b, t, n) => blob(typeof b === 'string' ? Buffer.from(b) : b, t, n), base64DecodeWebSafe: s => Buffer.from(s, 'base64url'), DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
       computeDigest: (_, s) => [...crypto.createHash('sha256').update(s).digest()].map(b => b > 127 ? b - 256 : b), /* 구글처럼 음수 바이트 */ formatDate: d => new Date(+d + 9 * 36e5).toISOString().slice(0, 10) },
     UrlFetchApp: { fetch: (url, o) => {
       if (url === 'https://www.googleapis.com/oauth2/v3/certs') return { getContentText: () => JSON.stringify({ keys: [{ ...pair.publicKey.export({ format: 'jwk' }), kid: 'dev' }] }) };
@@ -54,6 +54,6 @@ module.exports = function (config = {}) {
   // 실제 웹사이트처럼 doPost 를 거칩니다.
   const call = (action, data) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ action, data }) } }).text);
   const login = (email = ADMINS[0]) => call('login', { credential: token({ email }) }).data.session;
-  return { ctx, call, login, props, files, sheets, logs, ai, web };
+  return { ctx, call, login, props, files, sheets, logs, ai, web, cache };
 };
 Object.assign(module.exports, { token, CLIENT, ADMINS });
