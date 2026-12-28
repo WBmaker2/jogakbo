@@ -9,7 +9,7 @@
 ### 1. 구글 로그인 준비
 1. [config.example.json](config.example.json)을 `config.json`으로 복사하고 `admins`에 관리자 이메일을 적습니다.
 2. [구글 클라우드 콘솔의 클라이언트 화면](https://console.cloud.google.com/auth/clients)을 관리자 지메일 계정으로 엽니다. 프로젝트가 없다면 하나 만들고, 안내에 따라 앱 이름 `조각보`와 사용자 유형 `외부`를 고릅니다.
-3. `클라이언트 만들기` → `웹 애플리케이션`을 고르고, `승인된 자바스크립트 원본`에 `https://wbmaker2.github.io`를 넣습니다. 뒤에 `/jogakbo`나 `/`는 붙이지 않습니다.
+3. `클라이언트 만들기` → `웹 애플리케이션`을 고르고, `승인된 자바스크립트 원본`에 `https://jogakbo-wbmaker2.web.app`을 넣습니다. 끝에 `/`는 붙이지 않습니다.
 4. `대상` 화면에서 앱을 게시합니다. 테스트 상태로 두려면 관리자 세 명을 테스트 사용자로 추가합니다.
 5. `클라이언트 ID`를 `config.json`의 `clientId`에 넣고 `npm run build`를 실행합니다. 클라이언트 보안 비밀번호는 쓰지 않습니다.
 
@@ -21,7 +21,7 @@
 5. `/exec`로 끝나는 주소를 `config.json`의 `scriptUrl`에 넣고 `npm run build`를 다시 실행합니다.
 
 ### 3. 웹사이트 올리기
-`npm run build` 뒤 바뀐 내용을 커밋하고 `npm run deploy`를 실행합니다. `site` 폴더가 `gh-pages` 브랜치로 올라가 <https://wbmaker2.github.io/jogakbo/>에 보입니다.
+`npm run build` 뒤 `npm run deploy`를 실행합니다. `site` 폴더가 파이어베이스 호스팅으로 올라가 <https://jogakbo-wbmaker2.web.app>에 보입니다.
 
 ## 고칠 때
 - 관리자를 바꾸면 `config.json`을 고치고 `npm run build`를 실행한 뒤, `script/Code.gs`를 다시 붙여 넣습니다.

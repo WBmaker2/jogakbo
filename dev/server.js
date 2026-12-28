@@ -1,6 +1,6 @@
 // 내 컴퓨터에서만 도는 연습용 서버입니다. 구글 로그인은 흉내만 내고, 끄면 자료가 사라집니다.
 const http = require('http'), build = require('./build'), mock = require('./mock');
-const BASE = '/jogakbo/'; // 깃허브 페이지스와 같은 하위 주소로 시험합니다.
+const BASE = '/';
 const PORT = process.env.PORT || 4599, m = mock(); m.ctx.setup();
 const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', json: 'application/json' };
 const who = [...mock.ADMINS, 'stranger@gmail.com'];
