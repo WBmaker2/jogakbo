@@ -214,18 +214,37 @@ function openHome() {
     if (e.code === 'login') { forget(); gate(); } else failed(e);
   });
 }
+// 배경을 따로 고르지 않은 보드는 천 색을 입힙니다. 보드마다 제 색이 있고, 이웃과 겹칠 때만 다음 색으로 넘어갑니다.
+var CLOTH = [['#2F5D8A', 1], ['#EDCB72'], ['#7D4560', 1], ['#A9CFCB'], ['#D98F63'], ['#9DBB97'], ['#E9B0B4'], ['#4C6B5D', 1], ['#F3EAD3']];
+function dye(quilt, list) {
+  var cols = getComputedStyle(quilt).gridTemplateColumns.split(' ').length || 1, used = [];
+  list.forEach(function (b, n) {
+    var el = quilt.children[n], near = [used[n - cols]];
+    if (b.look) return used.push(-1);
+    if (n % cols) near.push(used[n - 1], used[n - cols - 1]);
+    if ((n + 1) % cols) near.push(used[n - cols + 1]);
+    var c = parseInt(b.id.slice(-4), 16) % CLOTH.length;
+    while (near.indexOf(c) >= 0) c = (c + 1) % CLOTH.length;
+    used.push(c); el.style.background = CLOTH[c][0]; el.classList.toggle('deep', !!CLOTH[c][1]);
+  });
+}
 function home(list) {
   var shots = seen.shots = seen.shots || {}, area = h('div'), timer, asks = 0, hangs = Promise.resolve();
   wallpaper(null);
   var search = h('input', { type: 'search', placeholder: '모든 보드에서 찾기 (#태그도 됩니다)', 'aria-label': '모든 보드에서 찾기', oninput: function () { clearTimeout(timer); timer = setTimeout(find, 350); } });
   function boards() {
     if (!list.length) return area.replaceChildren(h('div', { class: 'empty' }, h('h2', { text: '아직 보드가 없습니다' }), h('p', { text: '첫 보드를 만들고 사진이나 글 한 조각을 붙여 보세요.' }), h('button', { class: 'btn main', text: '보드 만들기', onclick: function () { editBoard(); } })));
-    area.replaceChildren(h('div', { class: 'shelfs' }, list.map(function (b) {
-      var k = lookOf(b), view = h('span', { class: 'view', style: k === 'photo' ? 'background-color:#59656C' : 'background:' + WALLS[k][1] }, b.cover ? h('span', { class: 'pic', 'data-cover': b.id, style: shots[b.id] ? 'background-image:url("' + shots[b.id] + '")' : null }) : [h('i'), h('i'), h('i')]);
-      if (k === 'photo') hangs = hangs.then(function () { return view.isConnected && photoOf(b); }).then(function (src) { if (src) view.style.background = 'url("' + src + '") center/cover'; }, function () {});
-      return h('button', { class: 'bd', onclick: function () { go(b.id); } }, view, h('span', { class: 'info' }, b.pinned ? h('span', { class: 'badge', text: '고정' }) : null, b.pending ? h('span', { class: 'badge', text: '확인 기다림 ' + b.pending }) : null,
-        h('strong', { text: b.title }), h('small', { text: '조각 ' + b.count + '개, ' + ACCESS[b.access] })));
-    })));
+    var quilt = h('div', { class: 'quilt' }, list.map(function (b) {
+      var k = b.look && lookOf(b), el = h('button', { class: 'bd' + (k === 'photo' || (k && WALLS[k][2]) ? ' deep' : '') + (k === 'photo' ? ' photo' : ''), 'data-id': b.id, style: k ? (k === 'photo' ? 'background-color:#59656C' : 'background:' + WALLS[k][1]) : null, onclick: function () { go(b.id); } },
+        h('strong', { text: b.title }), h('span', { class: 'mid' }, b.cover ? h('span', { class: 'pic', 'data-cover': b.id, style: shots[b.id] ? 'background-image:url("' + shots[b.id] + '")' : null }) : null),
+        b.pinned || b.pending ? h('span', { class: 'tags' }, b.pinned ? h('span', { class: 'badge', text: '고정' }) : null, b.pending ? h('span', { class: 'badge', text: '확인 기다림 ' + b.pending }) : null) : null,
+        h('small', { text: '조각 ' + b.count + '개, ' + ACCESS[b.access] }));
+      if (k === 'photo') hangs = hangs.then(function () { return el.isConnected && photoOf(b); }).then(function (src) { if (src) el.style.background = 'linear-gradient(rgba(20,28,34,.5),rgba(20,28,34,.5)),url("' + src + '") center/cover'; }, function () {});
+      return el;
+    }), h('button', { class: 'bd add', onclick: function () { editBoard(); } }, icon('plus'), h('span', { text: '보드 만들기' })));
+    area.replaceChildren(quilt);
+    dye(quilt, list);
+    if (window.ResizeObserver) new ResizeObserver(function () { dye(quilt, list); }).observe(quilt);
   }
   function find() {
     var q = search.value.trim(), n = ++asks;
