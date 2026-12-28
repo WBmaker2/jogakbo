@@ -8,8 +8,8 @@
 var CLIENT_ID = '/*CLIENT_ID*/';
 var ADMINS = [/*ADMINS*/];
 var SESSION_DAYS = 7;
-var LIMIT = { guide: 300, note: 300, title: 80, body: 4000, name: 20, tags: 8, tag: 20, files: 4, sessions: 40, session: 40, comments: 60, comment: 200, likes: 500, fileBytes: 10 * 1024 * 1024, perMinute: 120, people: 60, rubric: 5 };
-var VERSION = 8, STAMPS = ['good', 'deep', 'grit', 'kind', 'again'];
+var LIMIT = { guide: 300, note: 300, title: 80, body: 4000, name: 20, tags: 8, tag: 20, files: 4, sessions: 40, session: 40, comments: 60, comment: 200, likes: 500, fileBytes: 30 * 1024 * 1024, part: 6 * 1024 * 1024, perMinute: 120, people: 60, rubric: 5 };
+var VERSION = 9, STAMPS = ['good', 'deep', 'grit', 'kind', 'again'];
 var AI_MODEL = 'gemini-3.5-flash-lite', AI_CHARS = 100000;
 var TYPES = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
@@ -357,7 +357,7 @@ var ACTIONS_ = {
     // 예전 화면에서 온 요청에는 세션이 없으므로 원래 값을 지킵니다.
     if (d.card && d.card.session !== undefined) next.session = openSession_(b, sessionOf_(b, d.card.session), owner);
     // keep: 남길 파일의 차례. 없으면 파일은 건드리지 않습니다.
-    var keep = d.card && Array.isArray(d.card.keep) ? d.card.keep : null, add = keep ? checkFiles_(d.card.files) : [], count = c.files.length;
+    var keep = d.card && Array.isArray(d.card.keep) ? d.card.keep : null, add = keep ? checkFiles_(d.card.files, c.files.filter(function (f, i) { return keep.indexOf(i) >= 0; })) : [], count = c.files.length;
     if (keep && d.card.had !== count) fail_('그 사이 파일이 바뀌었습니다. 화면을 새로 고친 뒤 다시 고쳐 주세요.');
     var stay = c.files.filter(function (f, i) { return !keep || keep.indexOf(i) >= 0; }), gone = c.files.filter(function (f) { return stay.indexOf(f) < 0; });
     if (stay.length + add.length > LIMIT.files) fail_('파일은 한 조각에 ' + LIMIT.files + '개까지 올릴 수 있습니다.');
@@ -513,7 +513,15 @@ var ACTIONS_ = {
   file: { run: function (d, owner) {
     var c = card_(board_(d.b, owner), d, owner), f = c.files[Number(d.n)];
     if (!f) fail_('파일을 찾을 수 없습니다.');
-    return { name: f.name, type: f.type, data: Utilities.base64Encode(DriveApp.getFileById(f.id).getBlob().getBytes()) };
+    var bytes = DriveApp.getFileById(f.id).getBlob().getBytes(), out = { name: f.name, type: f.type };
+    // 큰 파일은 화면이 몇 번에 나누어 받아 갑니다. 조각 크기는 3의 배수라 이어 붙여도 그대로입니다.
+    if (d.part !== undefined) {
+      var at = Math.max(0, Math.floor(Number(d.part)) || 0) * LIMIT.part;
+      out.parts = Math.max(1, Math.ceil(bytes.length / LIMIT.part));
+      bytes = bytes.slice(at, at + LIMIT.part);
+    }
+    out.data = Utilities.base64Encode(bytes);
+    return out;
   } },
 
   /* 학생 명단: 진짜 이름은 관리자에게만 보내고, 보드에는 별명이나 번호만 보입니다. */
@@ -795,14 +803,18 @@ function fields_(v) {
   if (v.color !== undefined) out.color = ['rose', 'sand', 'leaf', 'sky', 'lilac'].indexOf(v.color) >= 0 ? v.color : '';
   return out;
 }
-function checkFiles_(list) {
+// stay: 고칠 때 그대로 남는 파일. 한 글의 파일을 모두 합친 크기를 셉니다.
+function checkFiles_(list, stay) {
   list = Array.isArray(list) ? list : [];
+  var sum = (stay || []).reduce(function (n, f) { return n + (f.size || 0); }, 0);
   if (list.length > LIMIT.files) fail_('파일은 한 조각에 ' + LIMIT.files + '개까지 올릴 수 있습니다.');
   return list.map(function (f) {
     var name = text_(f.name, 120).replace(/[\\\/\u0000-\u001f]/g, '_'), type = TYPES[(name.split('.').pop() || '').toLowerCase()];
     var data = String(f.data || '');
     if (!type) fail_('"' + name + '" 은(는) 올릴 수 없는 형식입니다.');
-    if (data.length * 3 / 4 > LIMIT.fileBytes + 3) fail_('"' + name + '" 이(가) 10MB를 넘습니다. 긴 영상은 유튜브 링크로 올려 주세요.');
+    if (data.length * 3 / 4 > LIMIT.fileBytes + 3) fail_('"' + name + '" 이(가) 30MB를 넘습니다. 긴 영상은 유튜브 링크로 올려 주세요.');
+    sum += data.length * 3 / 4;
+    if (sum > LIMIT.fileBytes + 12) fail_('한 글에 올리는 파일은 모두 합쳐 30MB까지입니다. 파일을 줄이거나 글을 나누어 올려 주세요.');
     var thumb = String(f.thumb || '');
     return { name: name, type: type, data: data, thumb: thumb.length < 200000 && /^(image|video)\/|pdf$/.test(type) ? thumb : '' };
   });

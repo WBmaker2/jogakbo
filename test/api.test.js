@@ -54,7 +54,7 @@ test('위험한 파일과 링크, 빈 조각을 거절한다', () => {
   const { add } = start();
   for (const name of ['a.html', 'a.svg', 'a.js', 'a']) assert.equal(add({ files: [{ name, data: png }] }).ok, false, name);
   assert.equal(add({ link: 'javascript:alert(1)' }).ok, false); assert.equal(add({}).ok, false);
-  assert.equal(add({ files: [{ name: 'a.png', data: 'A'.repeat(15e6) }] }).ok, false);
+  assert.equal(add({ files: [{ name: 'a.png', data: 'A'.repeat(42e6) }] }).ok, false);
 });
 test('가장 긴 글도 저장되고 수식은 글자로 남는다', () => {
   const { m, session, add } = start(); assert.equal(add({ title: '=1+1', body: '"\n'.repeat(3000), tags: ['#가', '가', '나 다'] }).data.title, '=1+1');
@@ -331,7 +331,20 @@ test('선생님 피드백은 그 학생과 관리자만 보고, 여러 보드의
 });
 test('다른 저장소에서 받은 로그인은 쓸 수 없다', () => {
   const m = mock(); m.ctx.setup(); const L = nonce => m.call('login', { credential: mock.token({ email: mock.ADMINS[0], nonce }) }); assert.equal(L(undefined).ok, false); assert.equal(L('jgb.real').ok, true); assert.equal(L('jgb.evil').ok, false); assert.equal(L('jgb.real').ok, true);
-  assert.deepEqual({ ...m.call('hello', {}).data }, { v: 8, ready: true, login: true }); assert.equal(mock().call('hello', {}).data.ready, false); m.ctx.setup(); assert.equal(L('jgb.moved').ok, true);
+  assert.deepEqual({ ...m.call('hello', {}).data }, { v: 9, ready: true, login: true }); assert.equal(mock().call('hello', {}).data.ready, false); m.ctx.setup(); assert.equal(L('jgb.moved').ok, true);
   const f = mock({ scriptUrl: 'https://script.google.com/macros/s/ABC_real-1/exec' }); f.ctx.setup(); const G = nonce => f.call('login', { credential: mock.token({ email: mock.ADMINS[0], nonce }) }).ok; assert.deepEqual([G('jgb.evil'), G('jgb.ABC_real-1')], [false, true]);
 });
 test('같은 댓글을 다시 보내도 하나만 남는다', () => { const { V, add } = full(), c = add({ title: 'a' }).data; V(1, 'addComment', { id: c.id, text: '와', key: 'k1' }); assert.equal(V(1, 'addComment', { id: c.id, text: '와', key: 'k1' }).data.comments.length, 1); });
+
+test('큰 파일: 30MB까지 받고, 나누어 받아도 원본과 같다', () => {
+  const { m, b, add } = start(), crypto = require('crypto'), max = 30 * 1024 * 1024, big = crypto.randomBytes(max), f = (n, buf) => ({ name: n, data: buf.toString('base64') });
+  const c = add({ title: '큰 파일', files: [f('a.mp4', big)] }).data, get = part => m.call('file', { b: b.id, id: c.id, n: 0, part }).data;
+  const first = get(0), got = [first, ...Array.from({ length: first.parts - 1 }, (_, i) => get(i + 1))];
+  assert.equal(first.parts, 5); assert.ok(got.every(p => p.data.length <= 8.4e6)); assert.ok(Buffer.concat(got.map(p => Buffer.from(p.data, 'base64'))).equals(big));
+  assert.equal(get(9).data, ''); assert.ok(Buffer.from(m.call('file', { b: b.id, id: c.id, n: 0 }).data.data, 'base64').equals(big));
+  assert.equal(add({ files: [f('a.mp4', Buffer.concat([big, Buffer.alloc(4)]))] }).ok, false);
+  const half = big.subarray(0, max / 2); assert.equal(add({ files: [f('a.mp4', half), f('b.mp4', half)] }).ok, true);
+  assert.match(add({ files: [f('a.mp4', half), f('b.mp4', half), f('c.txt', Buffer.alloc(99))] }).error, /모두 합쳐 30MB/);
+  assert.match(m.call('editCard', { b: b.id, id: c.id, mine: [c.token], card: { title: '큰 파일', had: 1, keep: [0], files: [f('c.txt', Buffer.alloc(99))] } }).error, /모두 합쳐 30MB/);
+  assert.equal(m.call('editCard', { b: b.id, id: c.id, mine: [c.token], card: { title: '새 제목', had: 1, keep: [0], files: [] } }).ok, true);
+});

@@ -48,14 +48,6 @@ function api(action, data) {
   data = Object.assign({ me: myCode() || undefined, who: whoAmI(), session: store.get('session') || '', mine: Object.values(store.get('mine') || {}) }, data);
   return call(action, data, STORAGE, AGAIN.test(action) || (action === 'addComment' && version() >= 8) ? 4 : 1);
 }
-function OLD() { return fetch(CONFIG.scriptUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, data: data }) })
-    .then(function (r) { if (!r.ok) throw 0; return r.json(); })
-    .catch(function () { throw new Error('저장소에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.'); })
-    .then(function (r) {
-      if (r.ok) return r.data;
-      var e = new Error(r.error === '알 수 없는 요청입니다.' ? '저장소 코드가 예전 것입니다. 앱스 스크립트에 새 코드를 붙여 넣고 새 버전으로 배포해 주세요.' : r.error); e.code = r.code; throw e;
-    });
-}
 function toast(msg) {
   document.querySelectorAll('.toast').forEach(function (t) { t.remove(); });
   var t = h('div', { class: 'toast', role: 'status', text: msg });
@@ -283,7 +275,7 @@ function home(list) {
   show(h('header', { class: 'top' }, h('div', { class: 'name' }, h('h1', { class: 'brand', text: '조각보' }), h('p', { class: 'desc', text: (store.get('email') || '') + ' 계정으로 관리하는 중입니다.' })),
     h('div', { class: 'acts' }, h('button', { class: 'btn main', text: '보드 만들기', onclick: function () { editBoard(); } }),
       menu([['사용 방법', guide], version() >= 8 ? ['학생 명단', rosters] : null, version() >= 8 && !HOST ? ['동료 선생님께 나누기', friend] : null, ['저장 위치', storage], ['AI 설정', aiSetup], ['글자 크기', textSize], installed() ? null : ['홈 화면에 추가', install], ['로그아웃', logout]]))),
-    version() && version() < 8 ? h('div', { class: 'notice' }, h('span', { text: '저장소 코드를 새것으로 바꾸면 빠른 새 글 표시, 수업 활동 틀, 학생 명단, 피드백이 켜집니다.' }), h('button', { class: 'btn', text: '바꾸는 방법', onclick: function () { help('update'); } })) : tip('home', '조각보가 처음이신가요? 보드를 만들고 학생과 나누는 방법을 짧게 정리했습니다.', '사용 방법', guide),
+    version() && version() < 9 ? h('div', { class: 'notice' }, h('span', { text: version() < 8 ? '저장소 코드를 새것으로 바꾸면 빠른 새 글 표시, 수업 활동 틀, 학생 명단, 피드백이 켜지고 파일을 30MB까지 올릴 수 있습니다.' : '저장소 코드를 새것으로 바꾸면 파일을 30MB까지 올릴 수 있습니다. 지금은 10MB까지입니다.' }), h('button', { class: 'btn', text: '바꾸는 방법', onclick: function () { help('update'); } })) : tip('home', '조각보가 처음이신가요? 보드를 만들고 학생과 나누는 방법을 짧게 정리했습니다.', '사용 방법', guide),
     h('div', { class: 'tools' }, search), area);
   boards();
   var want = list.filter(function (b) { return b.cover; }).map(function (b) { return b.id; });
@@ -620,12 +612,25 @@ function youtube(link) {
     return /^[\w-]{11}$/.test(id || '') ? id : '';
   } catch (e) { return ''; }
 }
-function fileBlob(c, n) {
-  return api('file', { b: c.board, id: c.id, n: n }).then(function (f) {
-    var s = atob(f.data), a = new Uint8Array(s.length);
-    for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
-    return { url: URL.createObjectURL(new Blob([a], { type: f.type })), name: f.name };
-  });
+function bytesOf(data) {
+  var s = atob(data), a = new Uint8Array(s.length);
+  for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+  return a;
+}
+// 큰 파일은 6MB씩 나누어 두 개씩 받아 이어 붙입니다.
+function fileBlob(c, n, tell) {
+  var f = c.files[n], total = version() >= 9 ? Math.ceil((f.size || 0) / 6291456) : 1, got = [], next = 0, done = 0;
+  function part() {
+    var i = next++;
+    if (i >= total) return Promise.resolve();
+    return api('file', { b: c.board, id: c.id, n: n, part: i }).then(function (r) {
+      if (r.parts !== total) throw new Error('그 사이 파일이 바뀌었습니다. 화면을 새로 고친 뒤 다시 열어 주세요.');
+      got[i] = bytesOf(r.data); done++; if (tell) tell(Math.round(done / total * 100));
+      return part();
+    });
+  }
+  var all = total > 1 ? Promise.all([part(), part()]) : api('file', { b: c.board, id: c.id, n: n }).then(function (r) { got = [bytesOf(r.data)]; });
+  return all.then(function () { return { url: URL.createObjectURL(new Blob(got, { type: f.type })), name: f.name }; });
 }
 function openCard(c, where, list, by) {
   if (c.sending) return openGhost(c);
@@ -648,7 +653,7 @@ function openCard(c, where, list, by) {
     if (y) media.append(h('iframe', { src: 'https://www.youtube-nocookie.com/embed/' + y, title: '유튜브 영상', allow: 'fullscreen; encrypted-media; picture-in-picture', referrerpolicy: 'strict-origin-when-cross-origin' }));
     c.files.forEach(function (f, n) {
       var kind = f.type.split('/')[0], slot = h('div'), size = f.size > 1e6 ? (f.size / 1048576).toFixed(1) + 'MB' : Math.ceil(f.size / 1024) + 'KB';
-      function load(then) { return fileBlob(c, n).then(function (r) { urls.push(r.url); then(r); }); }
+      function load(then, tell) { return fileBlob(c, n, tell).then(function (r) { urls.push(r.url); then(r); }); }
       media.append(slot);
       if (kind === 'image') {
         slot.append(thumbs[c.id] && !n ? h('img', { src: thumbs[c.id], alt: '' }) : h('p', { text: '사진을 가져오는 중입니다.' }));
@@ -658,7 +663,7 @@ function openCard(c, where, list, by) {
           busy(btn, err, '가져오는 중', function () { return load(function (r) {
             if (play) slot.replaceChildren(h(kind, { src: r.url, controls: true, autoplay: true, playsinline: true }));
             else { var a = h('a', { href: r.url, download: r.name }); d.append(a); a.click(); a.remove(); }
-          }); });
+          }, function (p) { btn.textContent = '가져오는 중 ' + p + '%'; }); });
         } });
         if (f.type === 'application/pdf' && shown(c).file === f && thumbs[c.id]) slot.append(h('img', { src: thumbs[c.id], alt: f.name + ' 첫 쪽', class: 'first' }));
         slot.append(btn);
@@ -1045,7 +1050,7 @@ function setZoom(z) { store.set('zoom', z); document.documentElement.style.setPr
 setZoom(zoom());
 function textSize() {
   dialog('#A9CFCB', function (box, close) {
-    box.append(h('h2', { text: '글자 크기' }), h('fieldset', {}, h('legend', { text: '이 기기에서만 바뀝니다.' }), [[1, '보통'], [1.2, '크게'], [1.4, '아주 크게']].map(function (z) {
+    box.append(h('h2', { text: '글자 크기' }), h('fieldset', {}, h('legend', { text: '이 기기에서만 바뀝니다.' }), [[.8, '아주 작게'], [.9, '작게'], [1, '보통'], [1.2, '크게'], [1.4, '아주 크게']].map(function (z) {
       return h('label', { class: 'check' }, h('input', { type: 'radio', name: 'zoom', checked: zoom() === z[0], onchange: function () { setZoom(z[0]); if (state.board) board(); else if (seen.home) home(seen.home); } }), z[1]); })), h('div', { class: 'acts' }, h('button', { class: 'btn main', text: '닫기', onclick: close })));
   });
 }
@@ -1142,10 +1147,21 @@ function editCard(c, where, into, given, again) {
       if (fs.length > 4 - items.length) { err.textContent = '파일은 한 조각에 4개까지 올릴 수 있습니다.'; fs = fs.slice(0, 4 - items.length); }
       fs.forEach(function (f) { var i = { name: f.name, file: f, url: peek(f) };
         // 고르자마자 줄여 두면 올릴 때 덜 기다립니다.
-        i.job = readFile(f).then(function (r) { i.ready = r; return r; });
+        i.job = readFile(f).then(function (r) { i.ready = r; if (items.indexOf(i) >= 0) fit(); return r; });
         i.job.catch(function (e) { if (items.indexOf(i) >= 0) { remove(i); err.textContent = e.message; } });
         items.push(i); });
-      shelve();
+      fit(); shelve();
+    }
+    // 한 글의 파일을 모두 합쳐 30MB가 넘으면 나중에 고른 것부터 뺍니다. 사진은 줄인 뒤의 크기로 셉니다.
+    function weigh(i) { return i.old != null ? c.files[i.old].size || 0 : i.ready ? i.ready.data.length * 3 / 4 : /^image\//.test(i.file.type) && i.file.type !== 'image/gif' ? 0 : i.file.size; }
+    function fit() {
+      if (version() < 9) return;
+      while (items.reduce(function (n, i) { return n + weigh(i); }, 0) > 31457280 + 12) {
+        var last = items.filter(function (i) { return i.old == null; }).pop();
+        if (!last) return;
+        remove(last);
+        err.textContent = last.file.size > 31457280 && weigh(last) > 31457280 ? '"' + last.name + '" 이(가) 30MB를 넘습니다. 긴 영상은 유튜브 링크로 올려 주세요.' : '한 글에 올리는 파일은 모두 합쳐 30MB까지입니다. "' + last.name + '" 은(는) 뺐습니다.';
+      }
     }
     function peek(f) { return /^(image|audio)\//.test(f.type) ? URL.createObjectURL(f) : ''; }
     function remove(i) { items = items.filter(function (x) { return x !== i; }); shelve(); }
@@ -1215,7 +1231,9 @@ function shrink(source, w, hgt, max, q) {
   return cv.toDataURL('image/jpeg', q).split(',')[1];
 }
 function raw(f) { return new Promise(function (ok, no) { var r = new FileReader(); r.onload = function () { ok(r.result.split(',')[1] || ''); }; r.onerror = function () { no(new Error('"' + f.name + '" 을(를) 읽지 못했습니다.')); }; r.readAsDataURL(f); }); }
-function limit(f) { if (f.size > 10485760) throw new Error('"' + f.name + '" 이(가) 10MB를 넘습니다. 긴 영상은 유튜브 링크로 올려 주세요.'); }
+// 예전 저장소(8판까지)는 파일 하나에 10MB까지만 받습니다.
+function cap() { return version() >= 9 ? 30 : 10; }
+function limit(f) { if (f.size > cap() * 1048576) throw new Error('"' + f.name + '" 이(가) ' + cap() + 'MB를 넘습니다. 긴 영상은 유튜브 링크로 올려 주세요.'); }
 // 사진은 줄여서 올립니다. 다시 그리면서 촬영 위치 같은 숨은 정보도 지워집니다.
 async function readFile(f) {
   if (/^image\//.test(f.type) || /\.hei[cf]$/i.test(f.name)) {
@@ -1675,12 +1693,12 @@ var HELP = {
   code: ['내 코드', ['코드는 선생님이 나눠 주신 숫자 8자리입니다.', '코드로 들어오면 어느 기기에서든 내가 쓴 글을 고치고, 선생님이 남긴 피드백을 볼 수 있습니다.', '코드는 비밀번호와 같습니다. 친구에게 알려 주지 마세요.', '다 쓴 뒤에는 위쪽의 내 이름을 누르고 "나가기"를 누릅니다.']],
   folio: ['우리 반 현황과 성장 기록', ['명단을 연결한 보드에서 "더 보기"의 "우리 반 현황"을 누르면 아직 올리지 않은 학생이 먼저 보입니다.', '학생을 누르면 여러 보드에 올린 글이 날짜순으로 모입니다.', '"PDF 준비하기"를 누르고, 저장 창에서 "PDF로 저장"을 고릅니다. 학부모 상담이나 학기 말 정리에 쓸 수 있습니다.', '명단을 연결하기 전에 올린 글은 누가 썼는지 알 수 없어 모이지 않습니다.']],
   note: ['선생님 피드백', ['학생 글을 열고 "선생님 피드백"을 펼칩니다.', '칭찬 도장, 한마디, 평가 기준별 단계를 골라 남깁니다. 필요한 것만 써도 됩니다.', '글을 쓴 학생과 관리자에게만 보입니다. 학생이 자기 코드로 들어오면 카드에 "선생님 피드백" 표시가 나타납니다.', '평가 기준은 보드 설정에서 쉼표로 나누어 5개까지 적습니다.']],
-  class: ['한 반이 함께 쓸 때', ['친구가 올린 글은 보통 몇 초 안에 나타납니다. 새로 고칠 필요가 없습니다.', '한꺼번에 많이 올리면 "올리는 중" 표시가 잠시 길어질 수 있습니다. 창을 닫지 말고 기다리게 해 주세요.', '"올리지 못함"이 보이면 그 글을 누르고 "다시 올리기"를 누릅니다. 쓴 내용은 남아 있습니다.', '큰 동영상은 유튜브 링크로 올리면 훨씬 빠릅니다.']],
+  class: ['한 반이 함께 쓸 때', ['친구가 올린 글은 보통 몇 초 안에 나타납니다. 새로 고칠 필요가 없습니다.', '한꺼번에 많이 올리면 "올리는 중" 표시가 잠시 길어질 수 있습니다. 창을 닫지 말고 기다리게 해 주세요.', '"올리지 못함"이 보이면 그 글을 누르고 "다시 올리기"를 누릅니다. 쓴 내용은 남아 있습니다.', '큰 동영상을 여럿이 함께 열면 느려질 수 있습니다. 유튜브 링크로 올리면 훨씬 빠릅니다.']],
   update: ['저장소 코드 바꾸기', ['받으신 새 코드 파일을 열어 전체를 복사합니다.', '구글 앱스 스크립트에서 조각보 프로젝트를 열고, 있던 코드를 모두 지운 뒤 붙여 넣고 저장합니다.', '오른쪽 위 "배포"에서 "배포 관리"를 누릅니다. "새 배포"가 아닙니다.', '연필 단추를 누르고, 버전 칸에서 꼭 "새 버전"을 고릅니다. 이 단계를 빠뜨리면 바뀌지 않습니다.', '"배포"를 누릅니다. setup은 다시 실행하지 않아도 됩니다.', '조각보 첫 화면을 새로 고쳐 안내가 사라지면 끝입니다.']],
   friend: ['동료 선생님과 나누기', ['첫 화면의 "더 보기"에서 "동료 선생님께 나누기"를 누르고 안내 주소를 보냅니다.', '동료는 안내를 따라 자기 구글 드라이브에 저장소를 만듭니다.', '저장소가 서로 달라서 우리 반 글과 동료 반 글은 섞이지 않고, 서로 볼 수도 없습니다.']],
-  post: ['글 올리기', ['세션 이름 아래의 + 를 누릅니다.', '글을 쓰거나 사진, 파일, 링크를 붙이고 "올리기"를 누릅니다.', '내가 쓴 글은 누르면 고치거나 지울 수 있습니다.', '이름, 전화번호, 주소처럼 나를 알 수 있는 것은 적지 않습니다.']]
+  post: ['글 올리기', ['세션 이름 아래의 + 를 누릅니다.', '글을 쓰거나 사진, 파일, 링크를 붙이고 "올리기"를 누릅니다. 파일은 한 글에 4개, 모두 합쳐 {cap}MB까지입니다.', '내가 쓴 글은 누르면 고치거나 지울 수 있습니다.', '이름, 전화번호, 주소처럼 나를 알 수 있는 것은 적지 않습니다.']]
 };
-function helpBody(k) { return h('ol', { class: 'steps' }, HELP[k][1].map(function (t) { return h('li', { text: t }); })); }
+function helpBody(k) { return h('ol', { class: 'steps' }, HELP[k][1].map(function (t) { return h('li', { text: t.replace('{cap}', cap()) }); })); }
 function help(k) { dialog('#EDCB72', function (box, close) { box.append(h('h2', { text: HELP[k][0] }), helpBody(k), h('div', { class: 'acts' }, h('button', { class: 'btn main', text: '닫기', onclick: close }))); }); }
 function ask(k) { return h('button', { type: 'button', class: 'q', 'aria-label': HELP[k][0] + ' 사용 방법', title: '사용 방법', text: '?', onclick: function (e) { e.preventDefault(); e.stopPropagation(); help(k); } }); }
 function head(text, k) { return h('div', { class: 'with' }, h('h2', { text: text }), ask(k)); }

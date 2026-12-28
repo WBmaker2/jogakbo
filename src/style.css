@@ -4,6 +4,8 @@ body{margin:0;color:var(--ink);font:calc(16px*var(--z,1))/1.6 "IBM Plex Sans KR"
 h1,h2,h3,p{margin:0}
 h1,h2,h3{font-family:var(--display);line-height:1.3}
 button,input,select,textarea{font:inherit;color:inherit}
+/* 아이폰은 입력 칸의 글자가 16px보다 작으면 화면을 저절로 확대합니다. */
+@media(pointer:coarse){input,select,textarea{font-size:max(16px,1em)}}
 button{cursor:pointer}
 [hidden]{display:none!important}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px;box-shadow:0 0 0 2px var(--sosaek)}
@@ -363,3 +365,4 @@ dialog::backdrop{background:rgba(34,48,58,.55)}
 .stage{border-radius:0}
 @media(max-width:640px){.top h1:not(.brand){line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}}
 .say.solo{grid-template-columns:1fr auto}.say.solo input[required]{grid-column:auto;grid-row:auto}
+fieldset .check{align-items:center}
