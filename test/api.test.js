@@ -243,3 +243,17 @@ test('첫 화면에 최근 공개 사진을 보이고 보드를 고정한다', (
   S('pinBoard', { on: true }); assert.equal(B()[0].id, b.id); assert.equal(B()[0].pinned, true); S('pinBoard', { on: false }); assert.equal(B().some(x => x.pinned), false); S('deleteCard', { id: c.id }); assert.deepEqual(C(), {});
 });
 test('녹음한 목소리를 올린다', () => { const { add } = full(); for (const [n, t] of [['목소리.m4a', 'audio/mp4'], ['목소리.weba', 'audio/webm']]) assert.equal(add({ files: [{ name: n, data: png }] }).data.files[0].type, t); });
+test('보드 배경과 조각 색을 고른다', () => {
+  const { S, V, add, m, session, b } = full(), id = b.id, png2 = Buffer.from('second').toString('base64');
+  assert.equal(S('board').data.board.look, null); assert.equal(V(1, 'setLook', { look: { bg: 'g1' } }).code, 'login');
+  for (const bg of ['', 'x1', 'g1;red', 'photo']) assert.equal(S('setLook', { look: { bg } }).ok, false);
+  assert.deepEqual(S('setLook', { look: { bg: 'g3' } }).data.look, { bg: 'g3', photo: '' });
+  const one = S('setLook', { look: { bg: 'photo' }, photo: png }).data.look; assert.equal(one.bg, 'photo'); assert.equal(one.photo.length, 12); assert.ok(!JSON.stringify(V(1, 'board')).includes('drivefolder'));
+  assert.equal(V(1, 'background').data, 'data:image/jpeg;base64,' + png);
+  const two = S('setLook', { look: { bg: 'photo' }, photo: png2 }).data.look; assert.notEqual(two.photo, one.photo); assert.ok(V(1, 'background').data.endsWith(png2));
+  assert.equal(S('setLook', { look: { bg: 'c1' } }).data.look.photo, two.photo); assert.equal(S('setLook', { look: { bg: 'photo' } }).data.look.photo, two.photo);
+  const n = S('copyBoard', { title: '복사' }).data; assert.equal(n.look.bg, 'photo'); S('setLook', { look: { bg: 'photo' }, photo: png }); assert.ok(m.call('background', { session, b: n.id }).data.endsWith(png2));
+  S('saveBoard', { board: { id, title: '새 이름', access: 'private' } }); assert.equal(S('board').data.board.look.bg, 'photo'); assert.equal(V(1, 'background').ok, false); S('saveBoard', { board: { id, title: '새 이름', access: 'post' } });
+  const c = add({ title: '글', color: 'rose' }).data; assert.equal(c.color, 'rose'); assert.equal(add({ title: '글', color: 'red;x' }).data.color, '');
+  assert.equal(S('editCard', { id: c.id, card: { title: '글2' } }).data.color, 'rose'); assert.equal(S('editCard', { id: c.id, card: { title: '글2', color: '' } }).data.color, '');
+});

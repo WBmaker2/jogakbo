@@ -145,6 +145,24 @@ var ACTIONS_ = {
     return out;
   } },
 
+  // 배경은 준비된 것 하나의 이름이거나 올린 사진입니다.
+  setLook: { owner: true, run: function (d) {
+    var b = board_(d.b, true), bg = text_((d.look || {}).bg, 8), had = (b.look || {}).photo, next = { bg: bg };
+    if (bg !== 'photo' && !/^[gcp]\d{1,2}$/.test(bg)) fail_('배경을 골라 주세요.');
+    if (had) next.photo = had;
+    if (bg === 'photo' && d.photo) {
+      if (typeof d.photo !== 'string' || d.photo.length > 4000000) fail_('사진이 너무 큽니다. 다른 사진을 골라 주세요.');
+      var bytes; try { bytes = Utilities.base64Decode(d.photo); } catch (e) { fail_('사진을 읽지 못했습니다.'); }
+      next.photo = DriveApp.getFolderById(b.thumbs).createFile(Utilities.newBlob(bytes, 'image/jpeg', '보드 배경.jpg')).getId();
+    }
+    if (bg === 'photo' && !next.photo) fail_('배경 사진을 골라 주세요.');
+    var out = pub_(update_(prop_('SHEET'), b.id, function (x) { x.look = next; }));
+    if (had && had !== next.photo) throwAway_([{ id: had }]);
+    return out;
+  } },
+
+  background: { run: function (d, owner) { var b = board_(d.b, owner), id = (b.look || {}).photo; return id ? thumb_(id) : ''; } },
+
   pinBoard: { owner: true, run: function (d) {
     update_(prop_('SHEET'), board_(d.b, true).id, function (b) { b.pinned = !!d.on; });
     return !!d.on;
@@ -153,6 +171,11 @@ var ACTIONS_ = {
   // 글은 빼고 설정과 세션만 새 보드로 옮깁니다. 마감은 풀어 둡니다.
   copyBoard: { owner: true, run: function (d) {
     var b = board_(d.b, true), n = ACTIONS_.saveBoard.run({ board: { title: d.title, desc: b.desc, access: b.access, moderate: b.moderate, react: b.react, comments: b.comments } });
+    if (b.look) {
+      var look = { bg: b.look.bg };
+      if (b.look.photo) look.photo = DriveApp.getFolderById(board_(n.id, true).thumbs).createFile(DriveApp.getFileById(b.look.photo).getBlob()).getId();
+      n = pub_(update_(prop_('SHEET'), n.id, function (x) { x.look = look; }));
+    }
     if (!(b.sessions || []).length) return n;
     return changeSessions_(n.id, function (list) { b.sessions.forEach(function (s) { list.push({ id: randomId_('n'), name: s.name }); }); });
   } },
@@ -531,11 +554,11 @@ function slow_(id, max) {
 }
 
 /* 내보낼 때 비밀 값 빼기 */
-function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, v: 5, pinned: !!b.pinned, react: !!b.react, comments: !!b.comments, sessions: b.sessions || [] }; }
+function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, v: 6, pinned: !!b.pinned, look: b.look ? { bg: b.look.bg, photo: b.look.photo ? hash_(b.look.photo).slice(0, 12) : '' } : null, react: !!b.react, comments: !!b.comments, sessions: b.sessions || [] }; }
 function pubCard_(c, d, owner) {
   var me = d.who ? hash_(d.who).slice(0, 12) : '-';
   return {
-    id: c.id, board: c.board, session: c.session || '', title: c.title, body: c.body, name: c.name, link: c.link, tags: c.tags, date: c.date,
+    id: c.id, board: c.board, session: c.session || '', color: c.color || '', title: c.title, body: c.body, name: c.name, link: c.link, tags: c.tags, date: c.date,
     at: c.at, status: c.status, byOwner: c.byOwner, mine: isMine_(c, d), pos: pos_(c),
     likes: (c.likes || []).length, liked: (c.likes || []).indexOf(me) >= 0,
     comments: (c.comments || []).filter(function (m) { return owner || m.status === 'open' || m.by === me; }).map(function (m) {
@@ -588,11 +611,14 @@ function fields_(v) {
   var link = text_(v.link, 1000), date = text_(v.date, 10), seen = {};
   if (link && !/^https?:\/\/[^\s]+$/i.test(link)) fail_('링크는 http:// 또는 https:// 로 시작해야 합니다.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) date = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd');
-  return {
+  var out = {
     title: text_(v.title, LIMIT.title), body: text_(v.body, LIMIT.body), name: text_(v.name, LIMIT.name), link: link, date: date,
     tags: (Array.isArray(v.tags) ? v.tags : []).map(function (t) { return text_(t, LIMIT.tag).replace(/^#+/, '').replace(/[\s,#]+/g, ''); })
       .filter(function (t) { var k = '_' + t; if (!t || seen[k]) return false; return (seen[k] = true); }).slice(0, LIMIT.tags)
   };
+  // 예전 화면에서 온 요청에는 색이 없으므로 원래 색을 지킵니다.
+  if (v.color !== undefined) out.color = ['rose', 'sand', 'leaf', 'sky', 'lilac'].indexOf(v.color) >= 0 ? v.color : '';
+  return out;
 }
 function checkFiles_(list) {
   list = Array.isArray(list) ? list : [];
