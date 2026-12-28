@@ -8,7 +8,7 @@
 var CLIENT_ID = '/*CLIENT_ID*/';
 var ADMINS = [/*ADMINS*/];
 var SESSION_DAYS = 7;
-var LIMIT = { title: 80, body: 4000, name: 20, tags: 8, tag: 20, files: 4, fileBytes: 10 * 1024 * 1024, perMinute: 120 };
+var LIMIT = { title: 80, body: 4000, name: 20, tags: 8, tag: 20, files: 4, sessions: 40, session: 40, fileBytes: 10 * 1024 * 1024, perMinute: 120 };
 var TYPES = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
@@ -159,6 +159,32 @@ var ACTIONS_ = {
     return pub_(next);
   } },
 
+  /* 세션: 보드 안의 세로 칸. 보드 정보에만 적고, 글에는 어느 세션인지 번호만 남깁니다. */
+  addSession: { owner: true, run: function (d) {
+    var name = sessionName_(d.name);
+    return changeSessions_(d.b, function (list) {
+      if (list.length >= LIMIT.sessions) fail_('세션은 ' + LIMIT.sessions + '개까지 만들 수 있습니다.');
+      list.push({ id: randomId_('n'), name: name });
+    });
+  } },
+
+  renameSession: { owner: true, run: function (d) {
+    var name = sessionName_(d.name);
+    return changeSessions_(d.b, function (list) { list[sessionAt_(list, d.id)].name = name; });
+  } },
+
+  moveSession: { owner: true, run: function (d) {
+    return changeSessions_(d.b, function (list) {
+      var i = sessionAt_(list, d.id), to = Math.max(0, Math.min(list.length - 1, i + (d.right ? 1 : -1)));
+      list.splice(to, 0, list.splice(i, 1)[0]);
+    });
+  } },
+
+  // 글은 건드리지 않습니다. 사라진 세션의 글은 화면에서 '정하지 않음' 칸에 모입니다.
+  deleteSession: { owner: true, run: function (d) {
+    return changeSessions_(d.b, function (list) { list.splice(sessionAt_(list, d.id), 1); });
+  } },
+
   deleteBoard: { owner: true, run: function (d) {
     var b = board_(d.b, true);
     update_(prop_('SHEET'), b.id, function (x) { x.deleted = true; });
@@ -188,6 +214,7 @@ var ACTIONS_ = {
     var c = fields_(d.card || {});
     var files = checkFiles_((d.card || {}).files);
     if (!c.title && !c.body && !c.link && !files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
+    c.session = sessionOf_(b, d.card.session);
     c.id = randomId_('c');
     c.board = b.id;
     c.at = new Date().toISOString();
@@ -209,6 +236,8 @@ var ACTIONS_ = {
     var b = board_(d.b, owner), c = card_(b, d, owner);
     mayChange_(c, b, d, owner);
     var next = fields_(d.card || {});
+    // 예전 화면에서 온 요청에는 세션이 없으므로 원래 값을 지킵니다.
+    if (d.card && d.card.session !== undefined) next.session = sessionOf_(b, d.card.session);
     if (!next.title && !next.body && !next.link && !c.files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
     return pubCard_(changeCard_(b, c.id, function (x) {
       for (var k in next) x[k] = next[k];
@@ -297,13 +326,24 @@ function slow_(id) {
 }
 
 /* 내보낼 때 비밀 값 빼기 */
-function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at }; }
+function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, sessions: b.sessions || [] }; }
 function pubCard_(c, d, owner) {
   return {
-    id: c.id, board: c.board, title: c.title, body: c.body, name: c.name, link: c.link, tags: c.tags, date: c.date,
+    id: c.id, board: c.board, session: c.session || '', title: c.title, body: c.body, name: c.name, link: c.link, tags: c.tags, date: c.date,
     at: c.at, status: c.status, byOwner: c.byOwner, mine: isMine_(c, d),
     files: c.files.map(function (f) { return { name: f.name, type: f.type, size: f.size, thumb: !!f.thumb }; })
   };
+}
+
+/* 세션 */
+function sessionName_(v) { return text_(v, LIMIT.session) || fail_('세션 이름을 적어 주세요.'); }
+function sessionAt_(list, id) {
+  for (var i = 0; i < list.length; i++) if (list[i].id === id) return i;
+  fail_('세션을 찾을 수 없습니다. 지워졌을 수 있습니다.');
+}
+function sessionOf_(b, id) { return (b.sessions || []).some(function (s) { return s.id === id; }) ? id : ''; }
+function changeSessions_(id, change) {
+  return pub_(update_(prop_('SHEET'), board_(id, true).id, function (b) { b.sessions = b.sessions || []; change(b.sessions); }));
 }
 
 /* 입력 확인 */

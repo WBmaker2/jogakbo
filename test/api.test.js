@@ -117,3 +117,23 @@ test('저장 위치는 관리자만 옮기고, 옮긴 뒤에도 그대로 쓸 �
   assert.equal(root.parent, target.id); add({ title: '또' }); assert.equal(m.call('board', { b: b.id }).data.cards.length, 2);
   assert.equal(m.call('moveStorage', { session, link: '' }).data.parent, '내 드라이브');
 });
+
+test('세션을 만들고 이름과 순서를 바꾸며, 지워도 글은 남는다', () => {
+  const { m, session, b, add } = start(), S = (a, d) => m.call(a, { session, b: b.id, ...d }), names = r => r.data.sessions.map(s => s.name);
+  assert.deepEqual(b.sessions, []); S('addSession', { name: '가' }); S('addSession', { name: '나' }); const list = S('addSession', { name: '다' }).data.sessions;
+  const c = add({ title: '글', session: list[1].id }).data; assert.equal(c.session, list[1].id); assert.equal(add({ title: '글', session: 'n없음' }).data.session, '');
+  assert.deepEqual(names(S('moveSession', { id: list[2].id })), ['가', '다', '나']); assert.deepEqual(names(S('moveSession', { id: list[0].id })), ['가', '다', '나']);
+  assert.deepEqual(names(S('moveSession', { id: list[0].id, right: true })), ['다', '가', '나']); assert.deepEqual(names(S('renameSession', { id: list[1].id, name: '라' })), ['다', '가', '라']);
+  assert.deepEqual(names(S('saveBoard', { board: { ...b, title: '새 이름' } })), ['다', '가', '라']);
+  S('editCard', { id: c.id, card: { title: '예전 화면' } }); assert.equal(S('board').data.cards[0].session, list[1].id);
+  S('editCard', { id: c.id, card: { title: '옮김', session: list[0].id } }); assert.equal(S('board').data.cards[0].session, list[0].id);
+  assert.deepEqual(names(S('deleteSession', { id: list[0].id })), ['다', '라']); assert.equal(S('board').data.cards.length, 2);
+  for (const a of ['addSession', 'renameSession', 'moveSession', 'deleteSession']) assert.equal(m.call(a, { b: b.id, id: list[2].id, name: 'x' }).code, 'login', a);
+  assert.equal(S('addSession', { name: ' ' }).ok, false); assert.equal(S('deleteSession', { id: 'x' }).ok, false);
+});
+test('세션이 생기기 전에 만든 보드와 글도 그대로 열린다', () => {
+  const { m, session, b, add } = start(); add({ title: '옛 글' });
+  for (const ss of m.sheets.values()) for (const r of ss.getSheets()[0].rows) { const x = JSON.parse(r[1]); delete x.sessions; delete x.session; r[1] = JSON.stringify(x); }
+  const d = m.call('board', { b: b.id }).data; assert.deepEqual(d.board.sessions, []); assert.equal(d.cards[0].title, '옛 글'); assert.equal(d.cards[0].session, '');
+  assert.equal(m.call('addSession', { session, b: b.id, name: '새' }).data.sessions.length, 1); assert.equal(m.call('board', { b: b.id }).data.cards.length, 1);
+});

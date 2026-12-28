@@ -56,3 +56,7 @@ npm run dev
 `npm run dev`는 구글 로그인과 드라이브를 흉내 낸 연습용 화면입니다. 끄면 자료가 사라집니다.
 
 QR 코드는 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)(MIT)를 사용합니다.
+
+## 저장소 코드 업데이트
+
+`src/Code.gs`가 바뀌면 `npm run build` 뒤에 `script/Code.gs`를 앱스 스크립트에 다시 붙여 넣고, `배포` → `배포 관리` → 연필(수정) → 버전 `새 버전` → `배포`를 누릅니다. 이렇게 해야 웹 앱 주소가 그대로 유지됩니다. `setup`은 다시 실행하지 않아도 됩니다.
