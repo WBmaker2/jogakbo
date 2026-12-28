@@ -168,3 +168,51 @@ test('글이 아주 많으면 넣은 만큼만 세어 알려 준다', () => {
   const { m, session, b, add } = start(); for (let i = 0; i < 30; i++) add({ title: 't' + i, body: '가'.repeat(4000) }); m.call('saveAiKey', { session, key: m.ai.key });
   const l = m.call('summarize', { session, b: b.id }).data.last; assert.equal(l.total, 30); assert.ok(l.used > 20 && l.used < 30);
 });
+
+const W = n => String(n).repeat(32), full = (o = {}) => { const x = start({ react: true, comments: true, ...o }); x.S = (a, d) => x.m.call(a, { session: x.session, b: x.b.id, ...d }); x.V = (n, a, d) => x.m.call(a, { who: W(n), b: x.b.id, ...d }); x.cards = d => x.m.call('board', { b: x.b.id, ...d }).data.cards; return x; };
+test('다시 보낸 글은 두 번 올라가지 않는다', () => {
+  const { add, cards } = full(); const a = add({ title: '글', key: 'k1' }).data, b = add({ title: '글', key: 'k1' }).data; assert.equal(a.id, b.id); assert.equal(a.token, b.token); assert.equal(cards().length, 1);
+  add({ title: '글', key: 'k2' }); add({ title: '글' }); add({ title: '글' }); assert.equal(cards().length, 4); assert.ok(!JSON.stringify(cards()).includes('k1'));
+});
+test('글을 다른 세션과 순서로 옮긴다', () => {
+  const { S, V, add, cards } = full(), n = S('addSession', { name: '가' }).data.sessions[0].id, ids = ['a', 'b', 'c'].map(t => add({ title: t, session: n }).data.id), loose = add({ title: 'd' }).data.id;
+  const order = s => cards().filter(c => c.session === s).sort((x, y) => x.pos - y.pos).map(c => c.title).join('');
+  assert.equal(V(1, 'moveCard', { id: ids[0], to: '' }).code, 'login');
+  S('moveCard', { id: ids[2], to: n, before: ids[0] }); assert.equal(order(n), 'cab'); S('moveCard', { id: loose, to: n, before: ids[1] }); assert.equal(order(n), 'cadb');
+  S('moveCard', { id: ids[2], to: n, before: '' }); assert.equal(order(n), 'adbc'); S('moveCard', { id: ids[0], to: '' }); assert.equal(order(''), 'a'); assert.equal(order(n), 'dbc');
+  for (let i = 0; i < 120; i++) S('moveCard', { id: i % 2 ? ids[1] : ids[2], to: n, before: i % 2 ? ids[2] : ids[1] }); assert.match(order(n), /^dbc$/);
+  add({ title: 'z', session: n }); assert.match(order(n), /z$/); assert.equal(S('moveCard', { id: 'x', to: n }).ok, false);
+});
+test('지운 글을 파일과 함께 되살리고, 사라진 파일은 빼고 되살린다', () => {
+  const { m, S, V, add, cards } = full(), c = add({ title: '글', files: [{ name: 'a.png', data: png, thumb: png }, { name: 'b.png', data: png }] }).data;
+  S('deleteCard', { id: c.id }); assert.equal(cards().length, 0); assert.equal(V(1, 'trash').code, 'login'); assert.equal(V(1, 'restoreCard', { id: c.id }).code, 'login');
+  assert.equal(S('trash').data[0].title, '글'); assert.ok(S('trash').data[0].deletedAt); let r = S('restoreCard', { id: c.id }).data; assert.equal(r.lost, 0); assert.equal([...m.files.values()].filter(f => f.trashed).length, 0);
+  assert.equal(cards()[0].files.length, 2); assert.equal(S('trash').data.length, 0); assert.equal(S('restoreCard', { id: c.id }).ok, false); assert.equal(S('boards').data[0].count, 1);
+  S('deleteCard', { id: c.id }); m.files.delete([...m.files.values()].find(f => f.name === 'b.png').id); r = S('restoreCard', { id: c.id }).data; assert.equal(r.lost, 1); assert.deepEqual(cards()[0].files.map(f => f.name), ['a.png']);
+});
+test('공감은 한 사람이 한 번만 하고, 꺼 두면 받지 않는다', () => {
+  const { S, V, add, cards, b } = full(), id = add({ title: '글' }).data.id;
+  V(1, 'react', { id, on: true }); V(1, 'react', { id, on: true }); assert.equal(V(2, 'react', { id, on: true }).data.likes, 2); assert.equal(cards({ who: W(1) })[0].liked, true); assert.equal(cards({ who: W(3) })[0].liked, false);
+  assert.equal(V(1, 'react', { id, on: false }).data.likes, 1); assert.equal(V('', 'react', { id, on: true }).ok, false);
+  S('saveBoard', { board: { ...b, react: false } }); assert.equal(V(1, 'react', { id, on: true }).ok, false); S('saveBoard', { board: { id: b.id, title: '이름만' } }); assert.equal(S('board').data.board.comments, true);
+});
+test('댓글도 확인한 뒤 공개되고, 내 것과 관리자만 지운다', () => {
+  const { S, V, add, cards, b } = full({ moderate: true }), id = S('addCard', { card: { title: '글' } }).data.id;
+  const m = V(1, 'addComment', { id, name: '민', text: ' 좋아요 ' }).data.comments[0]; assert.equal(m.text, '좋아요'); assert.equal(m.status, 'pending'); assert.equal(cards({ who: W(2) })[0].comments.length, 0); assert.equal(cards({ who: W(1) })[0].comments.length, 1);
+  assert.equal(S('boards').data[0].pending, 1); assert.equal(V(1, 'openComment', { id, comment: m.id }).code, 'login'); S('openComment', { id, comment: m.id }); assert.equal(cards({ who: W(2) })[0].comments.length, 1); assert.equal(S('boards').data[0].pending, 0);
+  assert.equal(V(2, 'deleteComment', { id, comment: m.id }).ok, false); assert.equal(V(1, 'deleteComment', { id, comment: m.id }).data.comments.length, 0);
+  assert.equal(V(1, 'addComment', { id, text: ' ' }).ok, false); assert.equal(add({ title: '숨은' }).ok, true); const hid = S('board').data.cards[1].id; assert.equal(V(1, 'addComment', { id: hid, text: 'x' }).ok, false); assert.equal(V(1, 'react', { id: hid, on: true }).ok, false);
+  S('saveBoard', { board: { ...b, access: 'view' } }); assert.equal(V(1, 'addComment', { id, text: 'x' }).ok, false); assert.equal(V(1, 'react', { id, on: true }).ok, true);
+  const s = JSON.stringify(cards({ who: W(1) })); assert.ok(!s.includes(W(1)) && !s.includes('"by"'));
+});
+test('댓글과 공감이 가득 차도 저장된다', () => {
+  const { S, V, add } = full(), id = add({ title: '글', body: '"'.repeat(4000) }).data.id; for (let i = 0; i < 60; i++) assert.equal(S('addComment', { who: W(1), id, name: '이'.repeat(20), text: '"'.repeat(200) }).ok, true);
+  assert.equal(S('addComment', { who: W(1), id, text: 'x' }).ok, false); for (let i = 0; i < 60; i++) assert.equal(V(1, 'react', { who: i.toString(16).padStart(32, '0'), id, on: true }).ok, true);
+});
+test('잠근 세션에는 관리자만 올리고 고칠 수 있다', () => {
+  const { S, V, add } = full(), n = S('addSession', { name: '가' }).data.sessions[0].id, c = add({ title: '글', session: n }).data, o = add({ title: '밖' }).data;
+  assert.equal(V(1, 'lockSession', { id: n, locked: true }).code, 'login'); assert.equal(S('lockSession', { id: n, locked: true }).data.sessions[0].locked, true);
+  assert.match(add({ title: '늦음', session: n }).error, /마감/); assert.equal(V(1, 'editCard', { id: c.id, mine: [c.token], card: { title: 'x' } }).ok, false); assert.equal(V(1, 'deleteCard', { id: c.id, mine: [c.token] }).ok, false);
+  assert.equal(V(1, 'editCard', { id: o.id, mine: [o.token], card: { title: 'x', session: n } }).ok, false); assert.equal(S('addCard', { card: { title: '관리자', session: n } }).ok, true);
+  S('lockSession', { id: n, locked: false }); assert.equal(add({ title: '다시', session: n }).ok, true);
+});

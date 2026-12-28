@@ -8,7 +8,7 @@
 var CLIENT_ID = '/*CLIENT_ID*/';
 var ADMINS = [/*ADMINS*/];
 var SESSION_DAYS = 7;
-var LIMIT = { title: 80, body: 4000, name: 20, tags: 8, tag: 20, files: 4, sessions: 40, session: 40, fileBytes: 10 * 1024 * 1024, perMinute: 120 };
+var LIMIT = { title: 80, body: 4000, name: 20, tags: 8, tag: 20, files: 4, sessions: 40, session: 40, comments: 60, comment: 200, likes: 500, fileBytes: 10 * 1024 * 1024, perMinute: 120 };
 var AI_MODEL = 'gemini-3.5-flash-lite', AI_CHARS = 100000;
 var TYPES = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
@@ -139,6 +139,8 @@ var ACTIONS_ = {
       title: text_(v.title, LIMIT.title), desc: text_(v.desc, 300),
       access: ['private', 'view', 'post'].indexOf(v.access) >= 0 ? v.access : 'private', moderate: !!v.moderate
     };
+    // 예전 화면에서 온 요청에는 이 값이 없으므로 원래 설정을 지킵니다.
+    ['react', 'comments'].forEach(function (k) { if (v[k] !== undefined || !v.id) next[k] = !!v[k]; });
     if (!next.title) fail_('보드 이름을 적어 주세요.');
     if (v.id) {
       var old = board_(v.id, true);
@@ -181,6 +183,11 @@ var ACTIONS_ = {
     });
   } },
 
+  // 잠근 세션에는 관리자만 올리고 고칠 수 있습니다.
+  lockSession: { owner: true, run: function (d) {
+    return changeSessions_(d.b, function (list) { list[sessionAt_(list, d.id)].locked = !!d.locked; });
+  } },
+
   // 글은 건드리지 않습니다. 사라진 세션의 글은 화면에서 '정하지 않음' 칸에 모입니다.
   deleteSession: { owner: true, run: function (d) {
     return changeSessions_(d.b, function (list) { list.splice(sessionAt_(list, d.id), 1); });
@@ -215,7 +222,10 @@ var ACTIONS_ = {
     var c = fields_(d.card || {});
     var files = checkFiles_((d.card || {}).files);
     if (!c.title && !c.body && !c.link && !files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
-    c.session = sessionOf_(b, d.card.session);
+    c.session = openSession_(b, sessionOf_(b, d.card.session), owner);
+    c.key = text_(d.card.key, 64); // 답을 못 받아 다시 보낸 글이 두 번 올라가지 않게 합니다.
+    var again = c.key && sent_(b, c.key);
+    if (again) return receipt_(again, d, owner);
     c.id = randomId_('c');
     c.board = b.id;
     c.at = new Date().toISOString();
@@ -223,14 +233,13 @@ var ACTIONS_ = {
     c.status = b.moderate && !owner ? 'pending' : 'open';
     c.byOwner = owner;
     c.files = storeFiles_(b, files);
-    locked_(function () {
+    return receipt_(locked_(function () {
+      var twin = c.key && sent_(b, c.key);
+      if (twin) return twin;
       sheet_(b.sheet).appendRow(cardRow_(c));
       recount_(b);
-    });
-    var out = pubCard_(c, d, owner);
-    out.token = c.token;
-    out.mine = true;
-    return out;
+      return c;
+    }), d, owner);
   } },
 
   editCard: { run: function (d, owner) {
@@ -238,7 +247,7 @@ var ACTIONS_ = {
     mayChange_(c, b, d, owner);
     var next = fields_(d.card || {});
     // 예전 화면에서 온 요청에는 세션이 없으므로 원래 값을 지킵니다.
-    if (d.card && d.card.session !== undefined) next.session = sessionOf_(b, d.card.session);
+    if (d.card && d.card.session !== undefined) next.session = openSession_(b, sessionOf_(b, d.card.session), owner);
     if (!next.title && !next.body && !next.link && !c.files.length) fail_('글, 사진, 링크 가운데 하나는 넣어 주세요.');
     return pubCard_(changeCard_(b, c.id, function (x) {
       for (var k in next) x[k] = next[k];
@@ -249,11 +258,95 @@ var ACTIONS_ = {
   deleteCard: { run: function (d, owner) {
     var b = board_(d.b, owner), c = card_(b, d, owner);
     mayChange_(c, b, d, owner);
-    changeCard_(b, c.id, function (x) { x.deleted = true; });
+    changeCard_(b, c.id, function (x) { x.deleted = true; x.deletedAt = new Date().toISOString(); });
     c.files.forEach(function (f) {
       [f.id, f.thumb].forEach(function (id) { if (id) DriveApp.getFileById(id).setTrashed(true); });
     });
     return true;
+  } },
+
+  trash: { owner: true, run: function (d) {
+    return rows_(board_(d.b, true).sheet).filter(function (c) { return c.deleted; }).map(function (c) {
+      var out = pubCard_(c, d, true);
+      out.deletedAt = c.deletedAt || '';
+      return out;
+    }).sort(function (x, y) { return x.deletedAt < y.deletedAt ? 1 : -1; }).slice(0, 100);
+  } },
+
+  // 드라이브 휴지통에서 이미 사라진 파일은 빼고 글만 되살립니다.
+  restoreCard: { owner: true, run: function (d) {
+    var b = board_(d.b, true), c = rows_(b.sheet).filter(function (x) { return x.id === d.id && x.deleted; })[0], kept;
+    if (!c) fail_('되살릴 조각을 찾을 수 없습니다. 이미 되살렸을 수 있습니다.');
+    function back(id) { try { DriveApp.getFileById(id).setTrashed(false); return true; } catch (e) { return false; } }
+    kept = c.files.filter(function (f) { if (f.thumb && !back(f.thumb)) delete f.thumb; return back(f.id); });
+    var out = locked_(function () {
+      var x = write_(b.sheet, c.id, function (x) { x.deleted = false; delete x.deletedAt; x.files = kept; }, cardRow_, true);
+      recount_(b);
+      return x;
+    });
+    return { card: pubCard_(out, d, true), lost: c.files.length - kept.length };
+  } },
+
+  // before 앞에 놓습니다. before 가 없거나 사라졌으면 맨 아래에 놓습니다.
+  moveCard: { owner: true, run: function (d) {
+    var b = board_(d.b, true), to = sessionOf_(b, d.to);
+    return pubCard_(locked_(function () {
+      var list = rows_(b.sheet).filter(function (c) { return live_(c) && c.id !== d.id && sessionOf_(b, c.session) === to; }).sort(function (x, y) { return pos_(x) - pos_(y); });
+      var i = list.map(function (c) { return c.id; }).indexOf(d.before), pos;
+      if (i < 0) i = list.length;
+      function between() {
+        var lo = i ? pos_(list[i - 1]) : null, hi = i < list.length ? pos_(list[i]) : null;
+        pos = lo === null ? (hi === null ? Date.now() : hi - 1000) : hi === null ? lo + 1 : (lo + hi) / 2;
+        return pos !== lo && pos !== hi;
+      }
+      if (!between()) {
+        // 사이에 자리가 없으면 그 칸의 간격을 다시 벌립니다.
+        list.forEach(function (c, n) { c.pos = Date.now() - (list.length - n) * 1000; write_(b.sheet, c.id, function (x) { x.pos = c.pos; }, cardRow_); });
+        between();
+      }
+      return write_(b.sheet, d.id, function (c) { c.session = to; c.pos = pos; }, cardRow_);
+    }), d, true);
+  } },
+
+  react: { run: function (d, owner) {
+    var b = board_(d.b, owner), me = who_(d);
+    if (!b.react) fail_('이 보드는 공감을 받지 않습니다.');
+    card_(b, d, owner);
+    if (!owner) slow_('r' + b.id, 400);
+    return pubCard_(locked_(function () {
+      return write_(b.sheet, d.id, function (c) {
+        var list = (c.likes || []).filter(function (x) { return x !== me; });
+        if (d.on && list.length < LIMIT.likes) list.push(me);
+        c.likes = list;
+      }, cardRow_);
+    }), d, owner);
+  } },
+
+  addComment: { run: function (d, owner) {
+    var b = board_(d.b, owner), me = who_(d), text = text_(d.text, LIMIT.comment);
+    if (!b.comments || (!owner && b.access !== 'post')) fail_('이 보드는 댓글을 받지 않습니다.');
+    if (!text) fail_('댓글을 적어 주세요.');
+    card_(b, d, owner);
+    if (!owner) slow_(b.id);
+    return pubCard_(changeCard_(b, d.id, function (c) {
+      c.comments = c.comments || [];
+      if (c.comments.length >= LIMIT.comments) fail_('댓글은 한 조각에 ' + LIMIT.comments + '개까지 달 수 있습니다.');
+      c.comments.push({ id: randomId_('m'), name: text_(d.name, LIMIT.name), text: text, at: new Date().toISOString(), by: me, owner: owner, status: b.moderate && !owner ? 'pending' : 'open' });
+    }), d, owner);
+  } },
+
+  openComment: { owner: true, run: function (d) {
+    return pubCard_(changeCard_(board_(d.b, true), d.id, function (c) { comment_(c, d.comment).status = 'open'; }), d, true);
+  } },
+
+  deleteComment: { run: function (d, owner) {
+    var b = board_(d.b, owner), me = owner ? '' : who_(d);
+    card_(b, d, owner);
+    return pubCard_(changeCard_(b, d.id, function (c) {
+      var m = comment_(c, d.comment);
+      if (!owner && m.by !== me) fail_('내가 쓴 댓글만 지울 수 있습니다.');
+      c.comments.splice(c.comments.indexOf(m), 1);
+    }), d, owner);
   } },
 
   setStatus: { owner: true, run: function (d) {
@@ -357,19 +450,45 @@ function card_(b, d, owner) {
 }
 function mayChange_(c, b, d, owner) {
   if (!owner && (b.access !== 'post' || !isMine_(c, d))) fail_('내가 올린 조각만 바꿀 수 있습니다.');
+  openSession_(b, c.session, owner);
 }
-function slow_(id) {
+function openSession_(b, id, owner) {
+  if (!owner && (b.sessions || []).some(function (s) { return s.id === id && s.locked; })) fail_('마감된 세션입니다. 관리자만 올리고 고칠 수 있습니다.');
+  return id;
+}
+// 브라우저마다 만든 비밀 값의 지문입니다. 공감과 댓글이 누구 것인지 가리는 데만 쓰고 밖으로 내보내지 않습니다.
+function who_(d) {
+  if (!/^[0-9a-f]{32}$/.test(d.who || '')) fail_('화면을 새로 고친 뒤 다시 시도해 주세요.');
+  return hash_(d.who).slice(0, 12);
+}
+function comment_(c, id) {
+  return (c.comments || []).filter(function (m) { return m.id === id; })[0] || fail_('댓글을 찾을 수 없습니다. 지워졌을 수 있습니다.');
+}
+function pos_(c) { return c.pos || Date.parse(c.at); }
+function sent_(b, key) { return rows_(b.sheet).filter(function (c) { return c.key === key; })[0]; }
+function receipt_(c, d, owner) {
+  var out = pubCard_(c, d, owner);
+  out.token = c.token;
+  out.mine = true;
+  return out;
+}
+function slow_(id, max) {
   var cache = CacheService.getScriptCache(), k = 'n' + id + Math.floor(Date.now() / 60000), n = Number(cache.get(k) || 0);
-  if (n >= LIMIT.perMinute) fail_('지금 올리는 사람이 많습니다. 1분 뒤 다시 올려 주세요.');
+  if (n >= (max || LIMIT.perMinute)) fail_('지금 올리는 사람이 많습니다. 1분 뒤 다시 올려 주세요.');
   cache.put(k, String(n + 1), 120);
 }
 
 /* 내보낼 때 비밀 값 빼기 */
-function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, sessions: b.sessions || [] }; }
+function pub_(b) { return { id: b.id, title: b.title, desc: b.desc, access: b.access, moderate: b.moderate, at: b.at, react: !!b.react, comments: !!b.comments, sessions: b.sessions || [] }; }
 function pubCard_(c, d, owner) {
+  var me = d.who ? hash_(d.who).slice(0, 12) : '-';
   return {
     id: c.id, board: c.board, session: c.session || '', title: c.title, body: c.body, name: c.name, link: c.link, tags: c.tags, date: c.date,
-    at: c.at, status: c.status, byOwner: c.byOwner, mine: isMine_(c, d),
+    at: c.at, status: c.status, byOwner: c.byOwner, mine: isMine_(c, d), pos: pos_(c),
+    likes: (c.likes || []).length, liked: (c.likes || []).indexOf(me) >= 0,
+    comments: (c.comments || []).filter(function (m) { return owner || m.status === 'open' || m.by === me; }).map(function (m) {
+      return { id: m.id, name: m.name, text: m.text, at: m.at, owner: m.owner, status: m.status, mine: m.by === me };
+    }),
     files: c.files.map(function (f) { return { name: f.name, type: f.type, size: f.size, thumb: !!f.thumb }; })
   };
 }
@@ -472,11 +591,11 @@ function locked_(fn) {
   try { var out = fn(); SpreadsheetApp.flush(); return out; } finally { lock.releaseLock(); }
 }
 // locked_ 안에서만 부릅니다.
-function write_(sheetId, id, change, toRow) {
+function write_(sheetId, id, change, toRow, gone) {
   var s = sheet_(sheetId), n = s.getLastRow(), all = n ? s.getRange(1, 2, n, 1).getValues() : [];
   for (var i = 0; i < all.length; i++) {
     var x = JSON.parse(all[i][0]);
-    if (x.id === id && live_(x)) {
+    if (x.id === id && live_(x) === !gone) {
       change(x);
       var row = toRow(x);
       s.getRange(i + 1, 1, 1, row.length).setValues([row]);
@@ -494,7 +613,9 @@ function recount_(b) {
   var all = rows_(b.sheet).filter(live_);
   write_(prop_('SHEET'), b.id, function (x) {
     x.count = all.length;
-    x.pending = all.filter(function (c) { return c.status === 'pending'; }).length;
+    x.pending = all.reduce(function (n, c) {
+      return n + (c.status === 'pending' ? 1 : 0) + (c.comments || []).filter(function (m) { return m.status === 'pending'; }).length;
+    }, 0);
   }, plainRow_);
 }
 function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
